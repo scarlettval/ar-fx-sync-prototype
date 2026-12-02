@@ -139,7 +139,9 @@ def run_aging_evaluation(
                 continue
 
             now_utc = datetime.now(timezone.utc)
-            snapshot_ts = invoice.updated_at or now_utc
+            # The aging run itself stamps invoice.updated_at = now_utc below, so the draft's
+            # snapshot must use that same value; otherwise every new draft looks stale (409).
+            snapshot_ts = now_utc
             subject, body = _build_draft_copy(invoice, stage_key, tone, subject_prefix, body_opener)
 
             draft = CandidateDraft(
