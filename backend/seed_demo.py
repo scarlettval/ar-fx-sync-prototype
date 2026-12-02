@@ -11,6 +11,7 @@ import argparse
 from datetime import date, datetime, timedelta, timezone
 
 from audit import record_audit_event
+from auth import DEMO_USERS, ensure_demo_users
 from database import Base, SessionLocal, engine
 from fx_service import fx_service
 from models import AuditLog, CandidateDraft, Invoice, NotificationDispatch, OutboxMessage
@@ -108,7 +109,9 @@ def main() -> None:
             reset(db)
             print("Cleared existing data.")
         created = seed(db)
+        users = ensure_demo_users(db)
         print(f"Seeded {created} demo invoices (today = {date.today().isoformat()}).")
+        print(f"Demo users: {', '.join(DEMO_USERS)} ({users} newly created; password from DEMO_USER_PASSWORD).")
     finally:
         db.close()
 

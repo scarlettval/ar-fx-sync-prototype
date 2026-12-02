@@ -34,7 +34,6 @@ class InvoiceCreate(BaseModel):
     due_date: date
     # Optional SHA-256 from /documents/extract-po, linking the invoice to its source PO file (NFR-02).
     po_source_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
-    actor_id: str = Field(default="ar_clerk", min_length=1, max_length=64)
 
     @model_validator(mode="after")
     def _due_not_before_issue(self):
@@ -44,13 +43,11 @@ class InvoiceCreate(BaseModel):
 
 
 class InvoiceIssueRequest(BaseModel):
-    actor_id: str = Field(default="ar_clerk", min_length=1, max_length=64)
     force_refresh: bool = False
 
 
 class InvoicePaymentRequest(BaseModel):
     amount: float = Field(..., gt=0)
-    actor_id: str = Field(default="ar_clerk", min_length=1, max_length=64)
 
 
 class InvoiceResponse(BaseModel):
@@ -80,7 +77,6 @@ class InvoiceResponse(BaseModel):
 
 class AgingRunRequest(BaseModel):
     as_of_date: Optional[date] = None
-    actor_id: str = Field(default="aging_engine", min_length=1, max_length=64)
 
 
 class AgingRunResponse(BaseModel):
@@ -111,7 +107,6 @@ class CandidateDraftResponse(BaseModel):
 
 class ApproveDraftRequest(BaseModel):
     draft_id: int
-    actor_id: str = Field(default="ar_manager", min_length=1, max_length=64)
     override_reason: Optional[str] = Field(default=None, max_length=255)
     # Reviewer edits. Omit to send the copilot's text unchanged.
     edited_subject: Optional[str] = Field(default=None, min_length=1, max_length=255)
@@ -134,7 +129,6 @@ class ApproveDraftResponse(BaseModel):
 
 class RejectDraftRequest(BaseModel):
     draft_id: int
-    actor_id: str = Field(default="ar_manager", min_length=1, max_length=64)
     reason: str = Field(..., max_length=255)
 
     @field_validator("reason")
@@ -255,3 +249,26 @@ class DemoFxRateRequest(BaseModel):
 
 class DemoCopilotOutageRequest(BaseModel):
     enabled: bool
+
+
+# --- Auth ---
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    display_name: str
+    role: str
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_at: datetime
+    user: UserResponse

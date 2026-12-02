@@ -8,20 +8,20 @@ def test_due_date_before_issue_date_is_rejected(client):
     assert client.post("/api/v1/invoices", json=payload).status_code == 422
 
 
-def test_unpaid_invoice_cannot_be_archived(client):
+def test_unpaid_invoice_cannot_be_archived(client, cfo_headers):
     """FR-05: archival requires balance = 0, so open receivables can't disappear."""
     invoice = create_issued_invoice(client, due_in_days=0)
-    resp = client.delete(f"/api/v1/invoices/{invoice['id']}", params={"actor_id": "cfo"})
+    resp = client.delete(f"/api/v1/invoices/{invoice['id']}", headers=cfo_headers)
     assert resp.status_code == 409
     assert "outstanding balance of 1000.00" in resp.json()["detail"]
 
     # Partial payment is still not enough.
     client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 999.99})
-    assert client.delete(f"/api/v1/invoices/{invoice['id']}").status_code == 409
+    assert client.delete(f"/api/v1/invoices/{invoice['id']}", headers=cfo_headers).status_code == 409
 
     # Draft (never issued) invoices also carry a balance and are refused.
     draft = client.post("/api/v1/invoices", json=invoice_payload()).json()
-    assert client.delete(f"/api/v1/invoices/{draft['id']}").status_code == 409
+    assert client.delete(f"/api/v1/invoices/{draft['id']}", headers=cfo_headers).status_code == 409
 
     still_listed = {i["id"] for i in client.get("/api/v1/invoices").json()}
     assert {invoice["id"], draft["id"]} <= still_listed
@@ -29,10 +29,10 @@ def test_unpaid_invoice_cannot_be_archived(client):
     assert "INVOICE_SOFT_DELETED" not in actions
 
 
-def test_soft_deleted_invoice_is_hidden_but_retained(client):
+def test_soft_deleted_invoice_is_hidden_but_retained(client, cfo_headers):
     invoice = create_issued_invoice(client, due_in_days=0)
     client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1000.00})
-    resp = client.delete(f"/api/v1/invoices/{invoice['id']}", params={"actor_id": "cfo"})
+    resp = client.delete(f"/api/v1/invoices/{invoice['id']}", headers=cfo_headers)
     assert resp.status_code == 200
     assert resp.json()["archived_at"] is not None
     assert resp.json()["status"] == "archived"
@@ -43,7 +43,7 @@ def test_soft_deleted_invoice_is_hidden_but_retained(client):
     assert client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1}).status_code == 409
 
     # Archiving twice is a harmless no-op.
-    assert client.delete(f"/api/v1/invoices/{invoice['id']}").status_code == 200
+    assert client.delete(f"/api/v1/invoices/{invoice['id']}", headers=cfo_headers).status_code == 200
 
     archive_log = next(l for l in client.get("/api/v1/audit-logs").json() if l["action_type"] == "INVOICE_SOFT_DELETED")
     assert archive_log["actor_id"] == "cfo"
@@ -87,8 +87,8 @@ def test_monthly_owed_respects_as_of_and_year_boundary(client):
 
 def test_every_state_change_is_audited_with_matching_hash(client):
     invoice, draft_id = make_pending_draft(client)
-    client.post("/api/v1/workbench/approve-draft", json={"draft_id": draft_id, "actor_id": "ar_manager"})
-    client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1000.00, "actor_id": "ar_clerk"})
+    client.post("/api/v1/workbench/approve-draft", json={"draft_id": draft_id})
+    client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1000.00})
 
     logs = client.get("/api/v1/audit-logs").json()
     actions = {l["action_type"] for l in logs}
@@ -126,3 +126,11 @@ def test_seed_script_produces_one_draft_per_stage(db_session):
     result = run_aging_evaluation(db_session, as_of_date=date.today())
     db_session.commit()
     assert result["drafts_created"] == 6
+
+
+def test_api_timestamps_carry_utc_offset(client):
+    """SQLite drops tzinfo; without re-attaching it, browsers show UTC as local time."""
+    invoice = create_issued_invoice(client)
+    log = client.get("/api/v1/audit-logs").json()[0]
+    for value in (invoice["created_at"], invoice["updated_at"], log["event_timestamp"]):
+        assert value.endswith("Z") or value.endswith("+00:00"), value

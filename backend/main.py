@@ -1,9 +1,11 @@
 import base64
+from contextlib import asynccontextmanager
 import binascii
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -11,11 +13,22 @@ from sqlalchemy.orm import Session
 import aging_service
 from aging_service import run_aging_evaluation
 from audit import compute_sha256, record_audit_event
+from auth import (
+    ROLE_ACCOUNT_MANAGER,
+    ROLE_CFO,
+    _bearer,
+    authenticate,
+    create_session,
+    ensure_demo_users,
+    get_current_user,
+    require_role,
+    revoke_session,
+)
 from config import settings
-from database import Base, engine, get_db
+from database import Base, SessionLocal, engine, get_db
 from dispatch import build_dispatch_gateway
 from fx_service import FxUnavailableError, UnsupportedPairError, fx_service
-from models import AuditLog, CandidateDraft, Invoice, OutboxMessage
+from models import AuditLog, CandidateDraft, Invoice, OutboxMessage, User
 from po_extraction import build_po_extractor
 from schemas import (
     AgingRunRequest,
@@ -34,11 +47,14 @@ from schemas import (
     InvoiceIssueRequest,
     InvoicePaymentRequest,
     InvoiceResponse,
+    LoginRequest,
+    LoginResponse,
     MonthlyOwedResponse,
     OutboxMessageResponse,
     PoExtractRequest,
     PoExtractResponse,
     RejectDraftRequest,
+    UserResponse,
 )
 
 MAX_PO_DOCUMENT_BYTES = 1_000_000
@@ -51,9 +67,21 @@ po_extractor = build_po_extractor(settings.po_extraction_provider)
 # you either delete ar_engine.db and recreate it (fine during local prototype development) or run a schema migration.
 Base.metadata.create_all(bind=engine)
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Creates the demo users (account.manager, cfo) on startup if they don't exist."""
+    db = SessionLocal()
+    try:
+        ensure_demo_users(db)
+    finally:
+        db.close()
+    yield
+
+
 app = FastAPI(
     title="AR & FX Synchronization Engine",
     version="0.1.0",
+    lifespan=lifespan,
     description="Prototype backend for AR aging, FX post-issue rate locking, human-in-the-loop drafts, and audit logging.",
 )
 
@@ -62,7 +90,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 
@@ -79,10 +107,45 @@ def health_check():
     return {"status": "ok"}
 
 
+# --- Auth ---
+
+@app.post("/api/v1/auth/login", response_model=LoginResponse)
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    user = authenticate(db, payload.username, payload.password)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect username or password.")
+    token, expires_at = create_session(db, user)
+    record_audit_event(
+        db,
+        actor_id=user.username,
+        action_type="USER_LOGIN",
+        target_entity="user",
+        target_id=user.id,
+        new_value={"role": user.role},
+    )
+    db.commit()
+    return LoginResponse(access_token=token, expires_at=expires_at, user=UserResponse.model_validate(user))
+
+
+@app.post("/api/v1/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(_bearer),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    revoke_session(db, credentials.credentials)
+    db.commit()
+
+
+@app.get("/api/v1/auth/me", response_model=UserResponse)
+def who_am_i(user: User = Depends(get_current_user)):
+    return user
+
+
 # --- Invoices ---
 
 @app.post("/api/v1/invoices", response_model=InvoiceResponse, status_code=status.HTTP_201_CREATED)
-def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
+def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db), user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER))):
     if not payload.po_number.strip():
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -117,7 +180,7 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
         db.flush()
         record_audit_event(
             db,
-            actor_id=payload.actor_id,
+            actor_id=user.username,
             action_type="INVOICE_CREATED",
             target_entity="invoice",
             target_id=invoice.id,
@@ -144,6 +207,7 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
 def list_invoices(
     include_archived: bool = Query(default=False),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     query = db.query(Invoice)
     if not include_archived:
@@ -152,7 +216,7 @@ def list_invoices(
 
 
 @app.get("/api/v1/invoices/{invoice_id}", response_model=InvoiceResponse)
-def get_invoice(invoice_id: int, db: Session = Depends(get_db)):
+def get_invoice(invoice_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
@@ -164,6 +228,7 @@ def issue_invoice(
     invoice_id: int,
     payload: InvoiceIssueRequest = InvoiceIssueRequest(),
     db: Session = Depends(get_db),
+    user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER)),
 ):
     invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
     if not invoice:
@@ -177,7 +242,7 @@ def issue_invoice(
         fx_service.lock_rate_on_issue(
             db,
             invoice,
-            actor_id=payload.actor_id,
+            actor_id=user.username,
             force_refresh=payload.force_refresh,
         )
         db.commit()
@@ -192,7 +257,7 @@ def issue_invoice(
 
 
 @app.get("/api/v1/invoices/{invoice_id}/fx-variance", response_model=FxVarianceResponse)
-def get_invoice_fx_variance(invoice_id: int, db: Session = Depends(get_db)):
+def get_invoice_fx_variance(invoice_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
@@ -209,6 +274,7 @@ def record_payment(
     invoice_id: int,
     payload: InvoicePaymentRequest,
     db: Session = Depends(get_db),
+    user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER)),
 ):
     invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
     if not invoice:
@@ -232,7 +298,7 @@ def record_payment(
 
     record_audit_event(
         db,
-        actor_id=payload.actor_id,
+        actor_id=user.username,
         action_type="INVOICE_PAYMENT_RECORDED",
         target_entity="invoice",
         target_id=invoice.id,
@@ -251,8 +317,8 @@ def record_payment(
 @app.delete("/api/v1/invoices/{invoice_id}", response_model=InvoiceResponse)
 def soft_delete_invoice(
     invoice_id: int,
-    actor_id: str = Query(default="ar_manager"),
     db: Session = Depends(get_db),
+    user: User = Depends(require_role(ROLE_CFO)),
 ):
     invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
     if not invoice:
@@ -277,7 +343,7 @@ def soft_delete_invoice(
 
     record_audit_event(
         db,
-        actor_id=actor_id,
+        actor_id=user.username,
         action_type="INVOICE_SOFT_DELETED",
         target_entity="invoice",
         target_id=invoice.id,
@@ -296,6 +362,7 @@ def get_fx_rate(
     base: str = Query(default="USD", min_length=3, max_length=3),
     quote: str = Query(default="CAD", min_length=3, max_length=3),
     force_refresh: bool = Query(default=False),
+    user: User = Depends(get_current_user),
 ):
     try:
         rate, is_stale = fx_service.get_rate(base, quote, force_refresh=force_refresh)
@@ -330,7 +397,7 @@ def _variance_response(invoice: Invoice) -> FxVarianceResponse:
 
 
 @app.get("/api/v1/metrics/fx-exposure", response_model=FxExposureResponse)
-def get_fx_exposure(db: Session = Depends(get_db)):
+def get_fx_exposure(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Unrealized FX gain/loss across all open, issued invoices (internal reporting only)."""
     open_invoices = (
         db.query(Invoice)
@@ -355,7 +422,7 @@ def get_fx_exposure(db: Session = Depends(get_db)):
 # --- PO Document Extraction ---
 
 @app.post("/api/v1/documents/extract-po", response_model=PoExtractResponse)
-def extract_po(payload: PoExtractRequest):
+def extract_po(payload: PoExtractRequest, user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER))):
     """Suggests invoice fields from a PO document. Creates nothing: a human reviews and submits."""
     if payload.content_text is not None:
         content = payload.content_text.encode("utf-8")
@@ -394,11 +461,12 @@ def extract_po(payload: PoExtractRequest):
 def trigger_aging_run(
     payload: AgingRunRequest = AgingRunRequest(),
     db: Session = Depends(get_db),
+    user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER)),
 ):
     result = run_aging_evaluation(
         db,
         as_of_date=payload.as_of_date,
-        actor_id=payload.actor_id,
+        actor_id=user.username,
     )
     db.commit()
     return AgingRunResponse(**result)
@@ -408,6 +476,7 @@ def trigger_aging_run(
 def list_pending_drafts(
     draft_status: str = Query(default="pending_review"),
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
 ):
     return (
         db.query(CandidateDraft)
@@ -433,7 +502,7 @@ def _load_pending_draft(db: Session, draft_id: int, action: str) -> tuple:
 
 
 @app.post("/api/v1/workbench/approve-draft", response_model=ApproveDraftResponse)
-def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
+def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db), user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER))):
     """The only path that queues a customer notice: a named human approves it (NFR-01)."""
     draft, invoice = _load_pending_draft(db, payload.draft_id, "approved again")
 
@@ -479,7 +548,7 @@ def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
 
     record_audit_event(
         db,
-        actor_id=payload.actor_id,
+        actor_id=user.username,
         action_type="DRAFT_APPROVED",
         target_entity="candidate_draft",
         target_id=draft.id,
@@ -507,7 +576,7 @@ def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
 
 
 @app.post("/api/v1/workbench/reject-draft", response_model=CandidateDraftResponse)
-def reject_draft(payload: RejectDraftRequest, db: Session = Depends(get_db)):
+def reject_draft(payload: RejectDraftRequest, db: Session = Depends(get_db), user: User = Depends(require_role(ROLE_ACCOUNT_MANAGER))):
     """Reviewer declines to send. The stage stays claimed, so the engine won't re-draft it."""
     draft, invoice = _load_pending_draft(db, payload.draft_id, "rejected")
     old_status = draft.status
@@ -515,7 +584,7 @@ def reject_draft(payload: RejectDraftRequest, db: Session = Depends(get_db)):
     draft.updated_at = datetime.now(timezone.utc)
     record_audit_event(
         db,
-        actor_id=payload.actor_id,
+        actor_id=user.username,
         action_type="DRAFT_REJECTED",
         target_entity="candidate_draft",
         target_id=draft.id,
@@ -528,7 +597,7 @@ def reject_draft(payload: RejectDraftRequest, db: Session = Depends(get_db)):
 
 
 @app.get("/api/v1/outbox", response_model=List[OutboxMessageResponse])
-def list_outbox(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
+def list_outbox(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return db.query(OutboxMessage).order_by(OutboxMessage.id.desc()).limit(limit).all()
 
 
@@ -561,7 +630,7 @@ def _monthly_owed_invoices(db: Session, as_of: date) -> List[Invoice]:
 
 
 @app.get("/api/v1/metrics/monthly-owed", response_model=MonthlyOwedResponse)
-def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
+def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Total Invoices Owed widget: balance due on invoices due this calendar month (FR-04)."""
     eval_date = as_of or date.today()  # local business day, matches the aging engine
     invoices = _monthly_owed_invoices(db, eval_date)
@@ -577,18 +646,18 @@ def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = 
 
 
 @app.get("/api/v1/metrics/monthly-owed/invoices", response_model=List[InvoiceResponse])
-def list_monthly_owed_invoices(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
+def list_monthly_owed_invoices(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """Drill-down behind the widget: exactly the invoices that make up the monthly total (FR-04)."""
     return _monthly_owed_invoices(db, as_of or date.today())
 
 
 @app.get("/api/v1/audit-logs", response_model=List[AuditLogResponse])
-def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
+def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
 
 # --- Demo controls (local demos only; disable with ENABLE_DEMO_ENDPOINTS=false) ---
 
-demo_router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
+demo_router = APIRouter(prefix="/api/v1/demo", tags=["demo"], dependencies=[Depends(get_current_user)])
 
 
 def _mock_only(component, name: str):

@@ -5,7 +5,7 @@ VALID_REASON = "Customer called; balance confirmed unchanged."
 
 
 def _approve(client, draft_id, **extra):
-    return client.post("/api/v1/workbench/approve-draft", json={"draft_id": draft_id, "actor_id": "ar_manager", **extra})
+    return client.post("/api/v1/workbench/approve-draft", json={"draft_id": draft_id, **extra})
 
 
 def test_nothing_is_queued_before_human_approval(client):
@@ -86,10 +86,10 @@ def test_placeholder_override_reason_is_rejected(client):
         assert resp.status_code == 422, placeholder
 
 
-def test_archived_invoice_blocks_approval(client):
+def test_archived_invoice_blocks_approval(client, cfo_headers):
     invoice, draft_id = make_pending_draft(client)
     client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1000.00})
-    assert client.delete(f"/api/v1/invoices/{invoice['id']}").status_code == 200
+    assert client.delete(f"/api/v1/invoices/{invoice['id']}", headers=cfo_headers).status_code == 200
     resp = _approve(client, draft_id, override_reason=VALID_REASON)
     assert resp.status_code == 409
     assert "archived" in resp.json()["detail"]
@@ -105,7 +105,7 @@ def test_reject_requires_real_reason_and_is_final(client):
 
     rejected = client.post(
         "/api/v1/workbench/reject-draft",
-        json={"draft_id": draft_id, "actor_id": "ar_manager", "reason": "Customer already sent remittance advice."},
+        json={"draft_id": draft_id, "reason": "Customer already sent remittance advice."},
     )
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "rejected"

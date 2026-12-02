@@ -36,6 +36,10 @@ class Settings:
     )
     # Demo-only endpoints (simulate FX outage, move mock rates). Turn off outside local demos.
     enable_demo_endpoints: bool = field(default_factory=lambda: _env_bool("ENABLE_DEMO_ENDPOINTS", True))
+    # Password given to the demo users (account.manager, cfo) when they are first created.
+    # Local demo value only; set your own before showing the app to anyone.
+    demo_user_password: str = field(default_factory=lambda: os.getenv("DEMO_USER_PASSWORD", "demo-password"))
+    session_hours: int = field(default_factory=lambda: int(os.getenv("SESSION_HOURS", "8")))
 
 
 settings = Settings()

@@ -20,7 +20,7 @@ def test_aging_minus_7d_draft_creation_dedup_and_approval_409(client):
 
     first_run = client.post(
         "/api/v1/aging/run",
-        json={"as_of_date": "2026-12-01", "actor_id": "aging_engine"},
+        json={"as_of_date": "2026-12-01"},
     )
     assert first_run.status_code == 200
     run_data = first_run.json()
@@ -30,7 +30,7 @@ def test_aging_minus_7d_draft_creation_dedup_and_approval_409(client):
 
     second_run = client.post(
         "/api/v1/aging/run",
-        json={"as_of_date": "2026-12-01", "actor_id": "aging_engine"},
+        json={"as_of_date": "2026-12-01"},
     )
     assert second_run.status_code == 200
     assert second_run.json()["drafts_created"] == 0
@@ -38,12 +38,12 @@ def test_aging_minus_7d_draft_creation_dedup_and_approval_409(client):
 
     approve_once = client.post(
         "/api/v1/workbench/approve-draft",
-        json={"draft_id": draft_id, "actor_id": "ar_manager"},
+        json={"draft_id": draft_id},
     )
     assert approve_once.status_code == 200
 
     approve_twice = client.post(
         "/api/v1/workbench/approve-draft",
-        json={"draft_id": draft_id, "actor_id": "ar_manager"},
+        json={"draft_id": draft_id},
     )
     assert approve_twice.status_code == 409
