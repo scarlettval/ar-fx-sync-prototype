@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from aging_service import run_aging_evaluation
 from audit import record_audit_event
-from database import Base, SessionLocal, engine
+from database import Base, engine, get_db
 from fx_service import fx_service
 from models import AuditLog, CandidateDraft, Invoice
 from schemas import (
@@ -35,14 +35,6 @@ app = FastAPI(
     version="0.1.0",
     description="Prototype backend for AR aging, FX post-issue rate locking, human-in-the-loop drafts, and audit logging.",
 )
-
-
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
 
 
 def _normalize_ts(dt: Optional[datetime]) -> Optional[datetime]:

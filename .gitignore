@@ -6,3 +6,5 @@ __pycache__/
 venv/
 .env
 *.db
+# Private planning material (kept locally, not published)
+useful-background-info/
