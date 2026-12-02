@@ -1,4 +1,4 @@
-# defines the four tables (invoices, candidate_drafts, notification_dispatches, audit_logs) 
+# defines the five tables (invoices, candidate_drafts, notification_dispatches, outbox_messages, audit_logs) 
 # and their constraints (po_number, exchange_rate_locked, archived_at, and UNIQUE (invoice_id, aging_stage))
 
 from datetime import datetime, timezone
@@ -15,6 +15,7 @@ from sqlalchemy import (
     CheckConstraint,
     Index,
     JSON,
+    Boolean,
 )
 from sqlalchemy.orm import relationship
 from database import Base
@@ -35,6 +36,8 @@ class Invoice(Base):
     base_currency = Column(String(3), nullable=False, default="USD")
     foreign_currency = Column(String(3), nullable=True)
     exchange_rate_locked = Column(Numeric(12, 6), nullable=True)  # Enforces FR-02
+    # True when the rate was locked from a stale cached quote because the FX provider was down (NFR-05).
+    fx_locked_from_stale = Column(Boolean, nullable=False, default=False)
 
     subtotal_base = Column(Numeric(14, 2), nullable=False)
     total_foreign = Column(Numeric(14, 2), nullable=True)
@@ -93,6 +96,24 @@ class NotificationDispatch(Base):
     __table_args__ = (
         UniqueConstraint("invoice_id", "aging_stage", name="uq_invoice_stage"),
     )
+
+
+class OutboxMessage(Base):
+    """Approved notices queued by the DispatchGateway. Written only after human approval."""
+
+    __tablename__ = "outbox_messages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False)
+    candidate_draft_id = Column(
+        Integer, ForeignKey("candidate_drafts.id", ondelete="RESTRICT"), nullable=False, unique=True
+    )
+    customer_id = Column(Integer, nullable=False)
+    email_subject = Column(String(255), nullable=False)
+    email_body = Column(Text, nullable=False)
+    channel = Column(String(32), nullable=False, default="mock_outbox")
+    status = Column(String(20), nullable=False, default="queued")
+    queued_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class AuditLog(Base):

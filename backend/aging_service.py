@@ -1,54 +1,34 @@
+"""Aging & deduplication engine (FR-01).
+
+Evaluates open invoices against six reminder stages and asks the DraftCopilotService for
+a candidate reminder. Each (invoice, stage) pair is claimed at most once through the
+UNIQUE(invoice_id, aging_stage) constraint on notification_dispatches, so re-running the
+engine never produces duplicate drafts. Drafts are inert: nothing is sent from here.
+"""
 from datetime import date, datetime, timezone
 from threading import Lock
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
 from audit import record_audit_event
+from config import settings
+from copilot import DraftCopilotService, build_copilot
 from models import CandidateDraft, Invoice, NotificationDispatch
 
-# Maps days_until_due -> (stage_key, suggested_tone, subject_prefix, body_opener)
-# days_until_due = (due_date - as_of_date).days
-# Example: due_date is 7 days away -> days_until_due == 7 -> "-7d"
-#          due_date is today -> days_until_due == 0 -> "due"
-#          due_date was 1 day ago -> days_until_due == -1 -> "+1d"
-STAGE_RULES: Dict[int, Tuple[str, str, str, str]] = {
-    7: (
-        "-7d",
-        "friendly_reminder",
-        "Upcoming Invoice Reminder",
-        "This is a friendly reminder that your invoice is due in 7 days.",
-    ),
-    0: (
-        "due",
-        "due_today",
-        "Invoice Due Today",
-        "This is a reminder that your invoice is due today.",
-    ),
-    -1: (
-        "+1d",
-        "polite_followup",
-        "Invoice Past Due (1 Day)",
-        "We noticed your invoice became past due yesterday and wanted to follow up.",
-    ),
-    -7: (
-        "+7d",
-        "firm_followup",
-        "Past Due Notice (7 Days)",
-        "Your invoice is now 7 days past due. Please share a payment update or remittance details.",
-    ),
-    -14: (
-        "+14d",
-        "escalation_notice",
-        "Second Past Due Notice (14 Days)",
-        "Your invoice is now 14 days past due. Please prioritize settlement or contact our AR team.",
-    ),
-    -30: (
-        "+30d",
-        "final_escalation",
-        "Urgent Past Due Notice (30 Days)",
-        "Your invoice is now 30 days past due and requires immediate attention.",
-    ),
+# Maps days_until_due -> stage_key, where days_until_due = (due_date - as_of_date).days
+# Example: due in 7 days -> "-7d"; due today -> "due"; due 1 day ago -> "+1d"
+STAGE_RULES: Dict[int, str] = {
+    7: "-7d",
+    0: "due",
+    -1: "+1d",
+    -7: "+7d",
+    -14: "+14d",
+    -30: "+30d",
 }
+
+copilot_service: DraftCopilotService = build_copilot(settings.copilot_provider)
 
 _invoice_locks_guard = Lock()
 _invoice_locks: Dict[int, Lock] = {}
@@ -61,37 +41,10 @@ def _get_invoice_lock(invoice_id: int) -> Lock:
         return _invoice_locks[invoice_id]
 
 
-# Notice determine_aging_stage triggers on exact day offsets (7, 0, -1, -7, -14, -30 days relative to due_date). 
-# When testing via POST /api/v1/aging/run, passing an explicit as_of_date makes it super easy to simulate -7d, due, +1d, +7d, +14d, and +30d on demand.
-def determine_aging_stage(due_date: date, as_of_date: date) -> Optional[Tuple[str, str, str, str]]:
-    days_until_due = (due_date - as_of_date).days
-    return STAGE_RULES.get(days_until_due)
-
-
-def _build_draft_copy(
-    invoice: Invoice,
-    stage_key: str,
-    tone: str,
-    subject_prefix: str,
-    body_opener: str,
-) -> Tuple[str, str]:
-    currency_label = (invoice.foreign_currency or invoice.base_currency or "USD").upper()
-    amount_display = (
-        f"{float(invoice.total_foreign):.2f} {currency_label}"
-        if invoice.total_foreign is not None and currency_label != invoice.base_currency
-        else f"{float(invoice.balance_due):.2f} {invoice.base_currency}"
-    )
-    subject = f"{subject_prefix}: {invoice.invoice_number} (PO #{invoice.po_number})"
-    body = (
-        f"{body_opener}\n\n"
-        f"Invoice Number: {invoice.invoice_number}\n"
-        f"PO Number: {invoice.po_number}\n"
-        f"Due Date: {invoice.due_date.isoformat()}\n"
-        f"Current Balance Due: {amount_display}\n"
-        f"Stage: {stage_key} | Tone: {tone}\n\n"
-        f"Thank you,\nAccounts Receivable"
-    )
-    return subject, body
+# Stages trigger on exact day offsets. When testing via POST /api/v1/aging/run, pass an
+# explicit as_of_date to simulate -7d, due, +1d, +7d, +14d and +30d on demand.
+def determine_aging_stage(due_date: date, as_of_date: date) -> Optional[str]:
+    return STAGE_RULES.get((due_date - as_of_date).days)
 
 
 def run_aging_evaluation(
@@ -99,101 +52,118 @@ def run_aging_evaluation(
     *,
     as_of_date: Optional[date] = None,
     actor_id: str = "aging_engine",
+    copilot: Optional[DraftCopilotService] = None,
 ) -> dict:
-    """Evaluates eligible invoices, creates deduplicated candidate drafts, and records dispatches."""
-    eval_date = as_of_date or datetime.now(timezone.utc).date()
+    """Evaluates eligible invoices, creates deduplicated candidate drafts, and records stage claims."""
+    # Business dates (due dates, "today") use the server's local calendar day, not UTC.
+    eval_date = as_of_date or date.today()
+    copilot = copilot or copilot_service
 
     invoices = (
         db.query(Invoice)
         .filter(
             Invoice.archived_at.is_(None),
-            Invoice.status.notin_(["paid", "void", "draft"]),
+            Invoice.status.notin_(["paid", "void", "draft", "archived"]),
             Invoice.balance_due > 0,
         )
         .all()
     )
 
-    evaluated_count = len(invoices)
     created_drafts: List[int] = []
-    skipped_duplicates: int = 0
+    skipped_duplicates = 0
+    generation_failures: List[int] = []
 
     for invoice in invoices:
-        stage_info = determine_aging_stage(invoice.due_date, eval_date)
-        if not stage_info:
+        stage_key = determine_aging_stage(invoice.due_date, eval_date)
+        if not stage_key:
             continue
 
-        stage_key, tone, subject_prefix, body_opener = stage_info
-        lock = _get_invoice_lock(invoice.id)
-
-        with lock:
-            existing_dispatch = (
-                db.query(NotificationDispatch)
+        with _get_invoice_lock(invoice.id):
+            already_claimed = (
+                db.query(NotificationDispatch.id)
                 .filter(
                     NotificationDispatch.invoice_id == invoice.id,
                     NotificationDispatch.aging_stage == stage_key,
                 )
                 .first()
             )
-            if existing_dispatch is not None:
+            if already_claimed is not None:
                 skipped_duplicates += 1
                 continue
 
-            now_utc = datetime.now(timezone.utc)
-            # The aging run itself stamps invoice.updated_at = now_utc below, so the draft's
-            # snapshot must use that same value; otherwise every new draft looks stale (409).
-            snapshot_ts = now_utc
-            subject, body = _build_draft_copy(invoice, stage_key, tone, subject_prefix, body_opener)
-
-            draft = CandidateDraft(
-                invoice_id=invoice.id,
-                aging_stage=stage_key,
-                po_number=invoice.po_number,
-                invoice_snapshot_updated_at=snapshot_ts,
-                suggested_tone=tone,
-                email_subject=subject,
-                email_body=body,
-                status="pending_review",
-                created_at=now_utc,
-                updated_at=now_utc,
-            )
-            db.add(draft)
-
+            # NFR-05: if the copilot is down, skip this invoice (no stage claim), log it,
+            # and keep going so one failure doesn't block the whole run. A later run retries.
             try:
-                db.flush()
-                dispatch = NotificationDispatch(
-                    invoice_id=invoice.id,
-                    aging_stage=stage_key,
-                    candidate_draft_id=draft.id,
-                    dispatched_at=now_utc,
-                )
-                db.add(dispatch)
-                invoice.aging_stage = stage_key
-                invoice.updated_at = now_utc
-                db.flush()
-
+                content = copilot.generate_notice(invoice, stage_key)
+            except Exception as exc:
+                generation_failures.append(invoice.id)
                 record_audit_event(
                     db,
                     actor_id=actor_id,
-                    action_type="CANDIDATE_DRAFT_CREATED",
-                    target_entity="candidate_draft",
-                    target_id=draft.id,
-                    new_value={
-                        "invoice_id": invoice.id,
-                        "aging_stage": stage_key,
-                        "po_number": invoice.po_number,
-                        "status": draft.status,
-                        "dispatch_id": dispatch.id,
-                    },
+                    action_type="CANDIDATE_DRAFT_FAILED",
+                    target_entity="invoice",
+                    target_id=invoice.id,
+                    new_value={"aging_stage": stage_key, "error": str(exc)},
                 )
-                created_drafts.append(draft.id)
+                continue
+
+            now_utc = datetime.now(timezone.utc)
+            try:
+                # Savepoint: a duplicate-stage IntegrityError only undoes this invoice,
+                # not drafts already created earlier in the same run.
+                with db.begin_nested():
+                    # The run stamps invoice.updated_at = now_utc, so the snapshot uses the
+                    # same value; otherwise every new draft would look stale on approval.
+                    invoice.aging_stage = stage_key
+                    invoice.updated_at = now_utc
+                    draft = CandidateDraft(
+                        invoice_id=invoice.id,
+                        aging_stage=stage_key,
+                        po_number=invoice.po_number,
+                        invoice_snapshot_updated_at=now_utc,
+                        suggested_tone=content.suggested_tone,
+                        email_subject=content.email_subject,
+                        email_body=content.email_body,
+                        status="pending_review",
+                        created_at=now_utc,
+                        updated_at=now_utc,
+                    )
+                    db.add(draft)
+                    db.flush()
+                    claim = NotificationDispatch(
+                        invoice_id=invoice.id,
+                        aging_stage=stage_key,
+                        candidate_draft_id=draft.id,
+                        dispatched_at=now_utc,
+                    )
+                    db.add(claim)
+                    db.flush()
             except IntegrityError:
-                db.rollback()
                 skipped_duplicates += 1
+                continue
+
+            record_audit_event(
+                db,
+                actor_id=actor_id,
+                action_type="CANDIDATE_DRAFT_CREATED",
+                target_entity="candidate_draft",
+                target_id=draft.id,
+                new_value={
+                    "invoice_id": invoice.id,
+                    "aging_stage": stage_key,
+                    "po_number": invoice.po_number,
+                    "status": draft.status,
+                    "dispatch_id": claim.id,
+                },
+            )
+            created_drafts.append(draft.id)
 
     return {
         "as_of_date": eval_date.isoformat(),
-        "invoices_evaluated": evaluated_count,
+        "invoices_evaluated": len(invoices),
         "drafts_created": len(created_drafts),
         "draft_ids": created_drafts,
         "duplicates_skipped": skipped_duplicates,
+        "generation_failures": len(generation_failures),
+        "failed_invoice_ids": generation_failures,
     }
