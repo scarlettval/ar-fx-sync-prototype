@@ -6,7 +6,7 @@ A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-excha
 - **Author:** Scarlett Valencia Pulido
 - **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 - **Stack:** Python (FastAPI) + SQLite + React (Vite + Tailwind CSS)
-- **Status:** Backend complete and covered by 54 automated tests. React frontend in progress (`frontend/`); until it lands, the demo runs through the interactive API docs at `/docs`.
+- **Status:** Backend complete and covered by 57 automated tests. React frontend in progress (`frontend/`); until it lands, the demo runs through the interactive API docs at `/docs`.
 
 ---
 
@@ -57,8 +57,8 @@ The client sells heavy machinery, tools and energy equipment to contractors, inc
 | **FR-01** Multi-stage notifications  | Evaluates open invoices on six stages (**-7d, due, +1d, +7d, +14d, +30d**). Each `(invoice, stage)` pair is claimed once through a `UNIQUE` constraint, so re-running never duplicates a reminder. Paid, unissued and archived invoices are skipped. | `aging_service.py`                  |
 | **FR-02** FX synchronization         | 60-minute rate cache. The rate is **locked permanently on issue**. Unrealized gain/loss is reported per invoice and across all open invoices without touching the locked values.                                                                     | `fx_service.py`                     |
 | **FR-03** PO traceability            | A PO number is mandatory (API validation plus a database `CHECK`). It appears in every draft subject and body.                                                                                                                                       | `schemas.py`, `models.py`           |
-| **FR-04** Dashboard metric           | `GET /metrics/monthly-owed` totals the open balance.                                                                                                                                                                                                 | `main.py`                           |
-| **FR-05** Soft delete                | `DELETE` sets `archived_at`. The row is kept, hidden from active queries and audited.                                                                                                                                                                | `main.py`                           |
+| **FR-04** Dashboard metric | `GET /metrics/monthly-owed` sums `balance_due` of open, issued invoices **due in the current calendar month** (or the month of `as_of`). `GET /metrics/monthly-owed/invoices` is the drill-down list behind the number. | `main.py` |
+| **FR-05** Soft delete | `DELETE` archives only **fully paid** invoices (balance 0); anything still owed returns 409. Archiving sets `archived_at`, keeps the row, hides it from active queries and audits the actor. | `main.py` |
 | **FR-06** Extraction & draft copilot | PO text is parsed into _suggested_ fields with a confidence score. The copilot writes stage- and tone-specific drafts. Both are swappable adapters with deterministic mocks.                                                                         | `po_extraction.py`, `copilot.py`    |
 | **NFR-01** Human authority           | Drafts are inert (`pending_review`). Only `POST /workbench/approve-draft` queues a notice. Approval is blocked (409) if the invoice is paid, archived or changed since the draft, unless a real override reason is given.                            | `main.py`, `dispatch.py`            |
 | **NFR-02** Provenance                | Every create, issue, payment, draft, approval, rejection and archive writes an audit row with old value, new value, actor and a SHA-256 hash. PO documents are hashed, and the hash can be linked to the invoice.                                    | `audit.py`                          |
@@ -110,7 +110,7 @@ ar-fx-sync-prototype/
 │   ├── audit.py           # SHA-256 audit writer
 │   ├── seed_demo.py       # Demo data covering every stage and exception
 │   └── requirements.txt
-├── tests/                 # 54 pytest tests, grouped by requirement
+├── tests/                 # 57 pytest tests, grouped by requirement
 ├── frontend/              # React + Vite + Tailwind (in progress)
 ├── diagrams/              # Mermaid architecture and UML diagrams
 ├── .env.example           # All configuration options with safe defaults
@@ -201,7 +201,7 @@ All routes are under `/api/v1`. Full schemas are in `/docs`.
 | `GET /invoices` · `GET /invoices/{id}`                            | List (archived hidden unless `include_archived=true`) / fetch                 |
 | `POST /invoices/{id}/issue`                                       | Issue and lock the FX rate                                                    |
 | `POST /invoices/{id}/pay`                                         | Record a full or partial payment                                              |
-| `DELETE /invoices/{id}`                                           | Soft delete (archive)                                                         |
+| `DELETE /invoices/{id}` | Soft delete (archive); paid invoices only |
 | `GET /invoices/{id}/fx-variance`                                  | Unrealized FX gain/loss for one invoice                                       |
 | `GET /fx/rate?base=USD&quote=CAD`                                 | Current cached rate and `is_stale` flag                                       |
 | `POST /documents/extract-po`                                      | Suggest invoice fields from PO text (`content_text` or `content_base64`)      |
@@ -210,7 +210,7 @@ All routes are under `/api/v1`. Full schemas are in `/docs`.
 | `POST /workbench/approve-draft`                                   | Approve (optionally with edits or an override reason) and queue in the outbox |
 | `POST /workbench/reject-draft`                                    | Reject with a required reason                                                 |
 | `GET /outbox`                                                     | Notices queued after approval                                                 |
-| `GET /metrics/monthly-owed` · `GET /metrics/fx-exposure`          | Dashboard metrics                                                             |
+| `GET /metrics/monthly-owed` · `GET /metrics/monthly-owed/invoices` · `GET /metrics/fx-exposure` | Owed this month, its drill-down list, FX exposure |
 | `GET /audit-logs`                                                 | Read-only audit trail                                                         |
 | `POST /demo/fx-outage` · `/demo/fx-rate` · `/demo/copilot-outage` | Demo-only fault and market simulation                                         |
 
@@ -260,10 +260,10 @@ Each test runs against a fresh in-memory SQLite database, so tests never touch `
 | `test_workbench.py`                                      | NFR-01: no dispatch before approval, edits, double approval, paid/stale/archived guards, placeholder overrides, reject flow             |
 | `test_fx.py`                                             | FR-02 / NFR-05: rate lock under market moves, cache TTL, variance math, exposure, stale fallback, 503, unsupported pair                 |
 | `test_po_extraction.py`                                  | FR-03 / FR-06: full and partial extraction, review flag, base64, binary input, size limit, provenance hash                              |
-| `test_records_and_audit.py`                              | FR-05 / NFR-02: soft delete, audit coverage and hash integrity, read-only audit API, seed script                                        |
+| `test_records_and_audit.py` | FR-04 / FR-05 / NFR-02: month-filtered owed total and drill-down, archive only when paid, audit coverage and hash integrity, read-only audit API, seed script |
 | `test_invoices_and_fx.py`, `test_aging_and_workbench.py` | Original smoke tests                                                                                                                    |
 
-Current result: **54 passed**.
+Current result: **57 passed**.
 
 ---
 
@@ -333,8 +333,8 @@ Further evidence, false-positive/negative analysis and remaining risks are in [`
 - **No authentication or RBAC (NFR-04).** `actor_id` is supplied by the caller, so the audit log records _who claimed_ to act, not a verified identity. Data is not encrypted at rest. A production version would need SSO, roles (Account Manager vs. CFO) and TLS.
 - **No scheduler (FR-01).** The report specifies an hourly cron; the prototype runs aging when triggered (`POST /aging/run`), which also makes any date reproducible for demos.
 - **All adapters are mocks.** The FX rates are fixed demo values, the copilot uses templates rather than an LLM, PO extraction is regex over plain text (no PDF/OCR), and the outbox never sends email.
-- **FR-04** totals _all_ open balances rather than only those due in the current month, and has no drill-down route yet.
-- **FR-05** allows archiving an invoice with a balance still due; the report restricts archival to paid invoices. Retention (7 years) is not enforced.
+- **FR-04** follows the report's SQL, so invoices overdue from *earlier* months are not in the monthly total; they show in the aging queue and FX exposure instead. Drafts (never issued) are excluded, a small tightening of the report's query.
+- **FR-05** retention (7 years) is not enforced, and there is no way to void a mistaken *draft* invoice, since archiving requires a zero balance.
 - **FR-03** PDF rendering of the PO and **NFR-06** print accessibility are out of scope until the frontend lands.
 - **NFR-03** (≤400 ms at 30,000 rows) has not been load-tested.
 - **Not audit-proof.** Audit hashes prove a row matches its content, but rows aren't chained, so a database administrator could delete a row without detection.

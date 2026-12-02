@@ -1,6 +1,6 @@
 # Model & System Card: AR & FX Synchronization Engine
 
-**Status:** Backend prototype complete and covered by 54 passing automated tests. React frontend in progress; demo currently runs through Swagger UI.
+**Status:** Backend prototype complete and covered by 57 passing automated tests. React frontend in progress; demo currently runs through Swagger UI.
 **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 **Demo / Run Path:** Local FastAPI + SQLite. From `backend/`, run `python seed_demo.py --reset`, then `python -m uvicorn main:app --reload`, and open <http://127.0.0.1:8000/docs>. A recorded walkthrough will be linked here once the frontend is complete. Full setup is in the [README](README.md#getting-started).
 **Last updated:** 2026-12-01
@@ -65,7 +65,7 @@
 - **Test & reflect:**
   - Development started with manual Swagger checks on `INV-1001` (USD→CAD, $1,000.00, due 2026-12-08). Those runs appeared to work: `-7d` draft created, second approval returned `409`.
   - Automated tests later showed the first approval only succeeded because Swagger's default `"override_reason": "string"` bypassed the stale check. Every new draft was in fact stale.
-  - That defect and five others (listed in §5) were fixed. The suite now has **54 passing tests** across five requirement-grouped files.
+  - That defect and five others (listed in §5) were fixed. The suite now has **57 passing tests** across five requirement-grouped files.
 
 ---
 
@@ -80,9 +80,9 @@
   - Approve (`POST /workbench/approve-draft`): `{"draft_id": 1, "actor_id": "account_manager", "edited_body": "...", "override_reason": "Customer called; balance confirmed unchanged."}`.
   - Reject (`POST /workbench/reject-draft`): `{"draft_id": 1, "reason": "Customer already sent remittance advice."}`.
   - Record payment (`POST /invoices/{id}/pay`): `{"amount": 400.00, "actor_id": "ar_clerk"}`.
-  - Soft delete: `DELETE /invoices/{id}?actor_id=ar_manager`.
+  - Soft delete: `DELETE /invoices/{id}?actor_id=cfo` (fully paid invoices only).
   - Extract PO (`POST /documents/extract-po`): `{"filename": "po.txt", "content_text": "PO Number: PO-2026-0420\nCustomer ID: 314\n..."}` or `content_base64`.
-  - Metrics and audit: `GET /metrics/monthly-owed`, `GET /metrics/fx-exposure`, `GET /audit-logs?limit=100`.
+  - Metrics and audit: `GET /metrics/monthly-owed?as_of=2026-12-01`, its drill-down `GET /metrics/monthly-owed/invoices`, `GET /metrics/fx-exposure`, `GET /audit-logs?limit=100`.
 - **Input shapes and edge cases tested:**
   - **Invoices:** blank or whitespace PO (`422`), duplicate `invoice_number` (`409`), due date before issue date (`422`), unsupported currency pair (`400`).
   - **Aging:** every stage offset plus the days between stages (no draft), paid, archived and unissued invoices (skipped), and partial payments (still aged, showing the remaining balance).
@@ -98,7 +98,8 @@
   - `409` on duplicate invoice number, re-approval, and approval of a paid, archived or changed invoice without a real override.
   - `422` on placeholder override reasons and blank POs.
   - `503` from `/fx/rate` and `/issue` when the provider is down with an empty cache. The invoice remains `draft`.
-  - Soft delete sets `archived_at`; the invoice disappears from `GET /invoices` and the owed total but remains with `include_archived=true` and in the audit log.
+  - Archiving an invoice with any balance (unpaid, partially paid, or never issued) returns `409` and writes no audit event. Archiving a paid invoice sets `archived_at`; it disappears from `GET /invoices` but remains with `include_archived=true` and in the audit log.
+  - Monthly owed for December 2026 counts only open, issued invoices due Dec 1–31. Invoices due Nov 30 or Jan 1, paid and draft invoices are excluded, and the drill-down list sums to the same total.
   - Copilot outage: `generation_failures: 1` and a `CANDIDATE_DRAFT_FAILED` audit event. The next run creates the draft.
 - **Generated artifacts:**
   - Candidate drafts, for example `+7d` / `firm_followup`: *"Past Due Notice (7 Days): INV-1082 (PO #PO-8841)"*, balance `16932.00 CAD`.
@@ -108,7 +109,7 @@
   - Monthly owed and FX-exposure metrics.
   - Audit rows with SHA-256 hashes.
 - **Validation summary:**
-  - `pytest` → **54 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
+  - `pytest` → **57 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
   - Seed script + aging run on today's date → exactly 6 drafts, one per stage. Paid, archived, unissued and between-stage invoices are skipped.
   - `ar_engine.db` and `.env` are git-ignored.
 
@@ -151,13 +152,20 @@
 - **Potential false positive:** A permanent, data-specific failure (e.g. an invoice the copilot can never format) is retried and logged on every run.
 - **Potential false negative:** If the outage lasts past the stage's exact day, the retry never matches that stage again (see Rule 3), so the reminder is silently missed apart from the audit event.
 
+### Rule 6 — Archive only settled invoices (`DELETE /api/v1/invoices/{id}`, FR-05)
+
+- **What the rule checks:** An invoice can be archived only when `balance_due` is 0. Otherwise the API returns `409` with the outstanding amount. Archiving sets `archived_at`, keeps the row for retention, and records the actor in the audit log.
+- **Why it matters:** Open receivables can't disappear from the aging engine, the dashboard or FX exposure, whether by mistake or to make the numbers look better.
+- **Potential false positive:** A genuinely uncollectible invoice (bad debt) or a draft created by mistake can't be archived, because both still carry a balance. A separate write-off or void action, approved by the CFO, would be needed.
+- **Potential false negative:** Any caller can archive a paid invoice under any `actor_id`, because roles aren't enforced yet. A payment recorded in error (e.g. an inflated amount) would also make the invoice archivable.
+
 ---
 
 ## 5) Evaluation & Evidence
 
 | Evidence | Result |
 | --- | --- |
-| Automated tests (`pytest`) | 54 passed. Each requirement has normal and failure cases (see README test table). |
+| Automated tests (`pytest`) | 57 passed. Each requirement has normal and failure cases (see README test table). |
 | Concurrency | Simulated race: a parallel claim between check and insert rolls back only the affected invoice |
 | Seed + aging smoke test | 10 seeded invoices → 7 evaluated → 6 drafts, one per stage |
 | Manual Swagger runs | Create → issue → aging → approve → re-approve (409) on `INV-1001`; repeated after fixes |
@@ -179,8 +187,8 @@
 - **Audit integrity is per-row.** Each hash matches its row's content, but rows aren't chained, so a deleted row is undetectable.
 - **Requirement gaps:**
   - **FR-01:** no hourly scheduler.
-  - **FR-04:** the owed total is not filtered to the current month, and there is no drill-down.
-  - **FR-05:** unpaid invoices can be archived, and 7-year retention isn't enforced.
+  - **FR-04:** by design (matching the report's SQL), invoices overdue from earlier months are not in the monthly total.
+  - **FR-05:** 7-year retention isn't enforced, and a mistaken draft invoice can't be voided.
   - **FR-03 / NFR-06:** no PDF rendering.
   - **NFR-03:** latency not load-tested.
 - **Mock adapters.** FX rates are fixed demo values. Copilot text is templated. PO parsing is plain-text regex. Nothing is emailed.
