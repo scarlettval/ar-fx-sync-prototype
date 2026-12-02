@@ -88,7 +88,8 @@ def test_placeholder_override_reason_is_rejected(client):
 
 def test_archived_invoice_blocks_approval(client):
     invoice, draft_id = make_pending_draft(client)
-    client.delete(f"/api/v1/invoices/{invoice['id']}")
+    client.post(f"/api/v1/invoices/{invoice['id']}/pay", json={"amount": 1000.00})
+    assert client.delete(f"/api/v1/invoices/{invoice['id']}").status_code == 200
     resp = _approve(client, draft_id, override_reason=VALID_REASON)
     assert resp.status_code == 409
     assert "archived" in resp.json()["detail"]

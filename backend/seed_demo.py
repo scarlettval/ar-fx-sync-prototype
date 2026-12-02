@@ -26,7 +26,7 @@ DEMO_INVOICES = [
     ("INV-DEMO-005", 105, "PO-2026-1005", "CAD", 3150.00, -14, "issued"),   # +14d
     ("INV-DEMO-006", 106, "PO-2026-1006", "EUR", 980.00, -30, "issued"),    # +30d
     ("INV-DEMO-007", 107, "PO-2026-1007", "CAD", 1750.00, -1, "paid"),      # paid -> skipped by aging
-    ("INV-DEMO-008", 108, "PO-2026-1008", "EUR", 640.00, -7, "archived"),   # archived -> hidden, kept for audit
+    ("INV-DEMO-008", 108, "PO-2026-1008", "EUR", 640.00, -7, "archived"),   # paid, then archived -> hidden, kept for audit
     ("INV-DEMO-009", 109, "PO-2026-1009", "CAD", 4200.00, 20, "draft"),     # not issued -> no locked rate yet
     ("INV-DEMO-010", 110, "PO-2026-1010", "CAD", 900.00, 3, "partial"),     # partially paid, not at a stage today
 ]
@@ -71,11 +71,12 @@ def seed(db) -> int:
         if final_state != "draft":
             fx_service.lock_rate_on_issue(db, invoice, actor_id=ACTOR)
 
-        if final_state in ("paid", "partial"):
-            amount = subtotal if final_state == "paid" else round(subtotal / 2, 2)
+        # FR-05: archived invoices must be fully paid first.
+        if final_state in ("paid", "partial", "archived"):
+            amount = round(subtotal / 2, 2) if final_state == "partial" else subtotal
             old = {"balance_due": float(invoice.balance_due), "status": invoice.status}
             invoice.balance_due = round(subtotal - amount, 2)
-            invoice.status = "paid" if final_state == "paid" else "partially_paid"
+            invoice.status = "partially_paid" if final_state == "partial" else "paid"
             record_audit_event(
                 db, actor_id=ACTOR, action_type="INVOICE_PAYMENT_RECORDED", target_entity="invoice",
                 target_id=invoice.id, old_value=old,

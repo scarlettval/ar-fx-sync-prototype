@@ -59,7 +59,8 @@ def test_paid_draft_and_archived_invoices_are_skipped(client):
     client.post(f"/api/v1/invoices/{paid['id']}/pay", json={"amount": 1000.00})
 
     archived = create_issued_invoice(client, due_in_days=0)
-    client.delete(f"/api/v1/invoices/{archived['id']}")
+    client.post(f"/api/v1/invoices/{archived['id']}/pay", json={"amount": 1000.00})
+    assert client.delete(f"/api/v1/invoices/{archived['id']}").status_code == 200
 
     unissued = client.post("/api/v1/invoices", json=invoice_payload(due_date=AS_OF.isoformat()))
     assert unissued.status_code == 201

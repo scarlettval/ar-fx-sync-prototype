@@ -191,6 +191,9 @@ class FxExposureResponse(BaseModel):
 
 class MonthlyOwedResponse(BaseModel):
     as_of_date: date
+    month: str  # "YYYY-MM"
+    period_start: date
+    period_end: date
     open_invoice_count: int
     total_balance_due_base: float
 

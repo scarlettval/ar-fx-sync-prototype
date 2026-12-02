@@ -1,6 +1,6 @@
 import base64
 import binascii
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
@@ -259,6 +259,15 @@ def soft_delete_invoice(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
     if invoice.archived_at is not None:
         return invoice
+    # FR-05: only settled invoices (balance 0) may be archived; open receivables stay visible.
+    if float(invoice.balance_due) > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"Cannot archive invoice with an outstanding balance of {float(invoice.balance_due):.2f} "
+                f"{invoice.base_currency}. Only fully paid invoices can be archived (FR-05)."
+            ),
+        )
 
     now_utc = datetime.now(timezone.utc)
     old_state = {"status": invoice.status, "archived_at": None}
@@ -525,24 +534,52 @@ def list_outbox(limit: int = Query(default=100, ge=1, le=500), db: Session = Dep
 
 # --- Metrics & Audit ---
 
-@app.get("/api/v1/metrics/monthly-owed", response_model=MonthlyOwedResponse)
-def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
-    eval_date = as_of or date.today()  # local business day, matches the aging engine
-    open_invoices = (
+def _month_bounds(as_of: date) -> tuple:
+    """First day of as_of's month and first day of the following month."""
+    start = as_of.replace(day=1)
+    next_start = (start.replace(year=start.year + 1, month=1) if start.month == 12
+                  else start.replace(month=start.month + 1))
+    return start, next_start
+
+
+def _monthly_owed_invoices(db: Session, as_of: date) -> List[Invoice]:
+    """FR-04: open, issued invoices whose due date falls in as_of's calendar month."""
+    start, next_start = _month_bounds(as_of)
+    return (
         db.query(Invoice)
         .filter(
             Invoice.archived_at.is_(None),
+            # Drafts aren't owed yet: they have no locked rate and were never sent.
             Invoice.status.notin_(["paid", "void", "draft", "archived"]),
             Invoice.balance_due > 0,
+            Invoice.due_date >= start,
+            Invoice.due_date < next_start,
         )
+        .order_by(Invoice.due_date.asc(), Invoice.id.asc())
         .all()
     )
-    total_owed = round(sum(float(inv.balance_due) for inv in open_invoices), 2)
+
+
+@app.get("/api/v1/metrics/monthly-owed", response_model=MonthlyOwedResponse)
+def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
+    """Total Invoices Owed widget: balance due on invoices due this calendar month (FR-04)."""
+    eval_date = as_of or date.today()  # local business day, matches the aging engine
+    invoices = _monthly_owed_invoices(db, eval_date)
+    start, next_start = _month_bounds(eval_date)
     return MonthlyOwedResponse(
         as_of_date=eval_date,
-        open_invoice_count=len(open_invoices),
-        total_balance_due_base=total_owed,
+        month=start.strftime("%Y-%m"),
+        period_start=start,
+        period_end=next_start - timedelta(days=1),
+        open_invoice_count=len(invoices),
+        total_balance_due_base=round(sum(float(inv.balance_due) for inv in invoices), 2),
     )
+
+
+@app.get("/api/v1/metrics/monthly-owed/invoices", response_model=List[InvoiceResponse])
+def list_monthly_owed_invoices(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
+    """Drill-down behind the widget: exactly the invoices that make up the monthly total (FR-04)."""
+    return _monthly_owed_invoices(db, as_of or date.today())
 
 
 @app.get("/api/v1/audit-logs", response_model=List[AuditLogResponse])
