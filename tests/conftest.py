@@ -11,6 +11,8 @@ import os
 
 # Must be set before any backend module is imported: database.py reads it at import
 # time and main.py calls create_all() on import. This keeps the real DB file untouched.
+# Ignore any developer .env so personal settings can't change test results.
+os.environ["AR_FX_SKIP_DOTENV"] = "1"
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("DEMO_USER_PASSWORD", "test-password")
 

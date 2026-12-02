@@ -1,11 +1,38 @@
-"""Runtime configuration read from environment variables.
+"""Runtime configuration.
 
+Settings come from environment variables. On import, this module also loads a `.env`
+file from the repository root (if one exists), so you can copy `.env.example` to `.env`
+and edit it instead of exporting variables in every terminal.
+
+Precedence: real environment variables > `.env` file > defaults below.
 Every adapter defaults to a deterministic local mock, so the prototype runs with zero
-API keys. See .env.example at the repo root for the full list.
+API keys and no `.env` at all.
 """
 import os
 from dataclasses import dataclass, field
-from typing import List
+from pathlib import Path
+from typing import List, Optional
+
+from dotenv import load_dotenv
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_ENV_FILE = REPO_ROOT / ".env"
+
+
+def load_env_file(path: Optional[Path] = None) -> Optional[Path]:
+    """Loads KEY=value pairs from `path` (default: <repo>/.env) without overriding variables
+    that are already set. Set AR_FX_SKIP_DOTENV=1 to skip (the test suite does this so a
+    developer's personal .env can't change test results). Returns the file loaded, if any."""
+    if os.getenv("AR_FX_SKIP_DOTENV", "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    env_path = Path(path or os.getenv("ENV_FILE") or DEFAULT_ENV_FILE)
+    if not env_path.is_file():
+        return None
+    load_dotenv(env_path, override=False)
+    return env_path
+
+
+LOADED_ENV_FILE = load_env_file()
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -21,6 +48,8 @@ def _env_list(name: str, default: str) -> List[str]:
 
 @dataclass(frozen=True)
 class Settings:
+    # Relative SQLite paths resolve against the directory uvicorn is started from.
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "sqlite:///./ar_engine.db"))
     fx_provider: str = field(default_factory=lambda: os.getenv("FX_PROVIDER", "mock").lower())
     copilot_provider: str = field(default_factory=lambda: os.getenv("COPILOT_PROVIDER", "mock").lower())
     dispatch_provider: str = field(default_factory=lambda: os.getenv("DISPATCH_PROVIDER", "mock").lower())

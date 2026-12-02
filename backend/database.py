@@ -1,12 +1,12 @@
 # Connects SQLAlchemy to local SQLite file (ar_engine.db) and enables foreign keys.
-import os
-
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import declarative_base, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-# Override with the DATABASE_URL environment variable (the test suite points this at a throwaway DB).
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./ar_engine.db")
+from config import settings
+
+# Set DATABASE_URL in the environment or .env (the test suite points this at a throwaway DB).
+DATABASE_URL = settings.database_url
 
 _in_memory = DATABASE_URL in ("sqlite://", "sqlite:///:memory:")
 engine = create_engine(
