@@ -1,11 +1,34 @@
+"""FX synchronization service (FR-02, NFR-05).
+
+* 60-minute TTL cache per currency pair.
+* If the provider is down, the last cached rate is returned and flagged `is_stale`.
+  With no cached rate at all, FxUnavailableError is raised (API returns 503).
+* `lock_rate_on_issue` freezes exchange_rate_locked / total_foreign permanently.
+* `calculate_unrealized_variance` compares the locked rate to today's rate for
+  internal gain/loss reporting only; it never changes the invoice.
+"""
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from email.mime import base
 from typing import Dict, Optional, Protocol, Tuple
+
 from sqlalchemy.orm import Session
+
 from audit import record_audit_event
 from models import Invoice
 
 CACHE_TTL_MINUTES = 60
+
+
+class UnsupportedPairError(ValueError):
+    """The provider does not quote this currency pair (client error -> 400)."""
+
+
+class FxProviderError(RuntimeError):
+    """The provider could not be reached (transient outage)."""
+
+
+class FxUnavailableError(RuntimeError):
+    """Provider is down and there is no cached rate to fall back on (-> 503)."""
 
 
 class FxProvider(Protocol):
@@ -24,18 +47,34 @@ class MockFxProvider:
             ("CAD", "USD"): round(1.0 / 1.36, 6),
             ("EUR", "USD"): round(1.0 / 0.92, 6),
         }
+        # Demo/test hook to simulate a provider outage (NFR-05).
+        self.fail = False
 
     def set_rate(self, base_currency: str, quote_currency: str, rate: float) -> None:
         self._rates[(base_currency.upper(), quote_currency.upper())] = rate
 
     def get_spot_rate(self, base_currency: str, quote_currency: str) -> float:
+        if self.fail:
+            raise FxProviderError("Mock FX provider is configured to fail.")
         b = base_currency.upper()
         q = quote_currency.upper()
         if b == q:
             return 1.0
         if (b, q) not in self._rates:
-            raise ValueError(f"Unsupported FX pair: {b} -> {q}")
+            raise UnsupportedPairError(f"Unsupported FX pair: {b} -> {q}")
         return self._rates[(b, q)]
+
+
+@dataclass(frozen=True)
+class FxVariance:
+    locked_rate: float
+    current_rate: float
+    current_rate_is_stale: bool
+    outstanding_foreign: float
+    outstanding_base_at_lock: float
+    outstanding_base_at_current: float
+    unrealized_gain_loss_base: float
+    rate_change_pct: float
 
 
 class FxService:
@@ -76,17 +115,18 @@ class FxService:
 
         try:
             fresh_rate = self.provider.get_spot_rate(b, q)
-            self._cache[key] = {
-                "rate": fresh_rate,
-                "fetched_at": now,
-                "is_stale": False,
-            }
-            return fresh_rate, False
-        except Exception:
+        except UnsupportedPairError:
+            raise
+        except Exception as exc:
             if cached is not None:
                 cached["is_stale"] = True
                 return cached["rate"], True
-            raise
+            raise FxUnavailableError(
+                f"FX provider unavailable and no cached rate for {b} -> {q}."
+            ) from exc
+
+        self._cache[key] = {"rate": fresh_rate, "fetched_at": now, "is_stale": False}
+        return fresh_rate, False
 
     def lock_rate_on_issue(
         self,
@@ -101,7 +141,7 @@ class FxService:
             return invoice
 
         base = (invoice.base_currency or "USD").upper()
-        quote = (invoice.foreign_currency or base).upper()        
+        quote = (invoice.foreign_currency or base).upper()
         rate, is_stale = self.get_rate(base, quote, force_refresh=force_refresh)
         old_state = {
             "status": invoice.status,
@@ -111,6 +151,7 @@ class FxService:
 
         invoice.exchange_rate_locked = rate
         invoice.total_foreign = round(float(invoice.subtotal_base) * float(rate), 2)
+        invoice.fx_locked_from_stale = is_stale
         invoice.status = "issued"
         invoice.updated_at = datetime.now(timezone.utc)
 
@@ -129,6 +170,34 @@ class FxService:
             },
         )
         return invoice
+
+    def calculate_unrealized_variance(self, invoice: Invoice) -> FxVariance:
+        """Gain/loss in base currency on the outstanding balance if it were settled at today's rate.
+
+        The customer owes a fixed foreign amount (balance_due * locked_rate). Converting that
+        back at the current rate shows what it is worth today. Positive = gain, negative = loss.
+        """
+        if invoice.exchange_rate_locked is None:
+            raise ValueError("Invoice has no locked FX rate yet (issue it first).")
+
+        base = (invoice.base_currency or "USD").upper()
+        quote = (invoice.foreign_currency or base).upper()
+        locked = float(invoice.exchange_rate_locked)
+        current, is_stale = self.get_rate(base, quote)
+
+        outstanding_base_at_lock = float(invoice.balance_due)
+        outstanding_foreign = round(outstanding_base_at_lock * locked, 2)
+        outstanding_base_at_current = round(outstanding_foreign / current, 2) if current else 0.0
+        return FxVariance(
+            locked_rate=locked,
+            current_rate=current,
+            current_rate_is_stale=is_stale,
+            outstanding_foreign=outstanding_foreign,
+            outstanding_base_at_lock=round(outstanding_base_at_lock, 2),
+            outstanding_base_at_current=outstanding_base_at_current,
+            unrealized_gain_loss_base=round(outstanding_base_at_current - outstanding_base_at_lock, 2),
+            rate_change_pct=round((current - locked) / locked * 100, 4) if locked else 0.0,
+        )
 
 
 fx_service = FxService()
