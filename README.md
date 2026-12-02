@@ -6,7 +6,7 @@ A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-excha
 - **Author:** Scarlett Valencia Pulido
 - **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 - **Stack:** Python (FastAPI) + SQLite + React (Vite + Tailwind CSS)
-- **Status:** Working end-to-end prototype: FastAPI backend with role-based sign-in, React frontend, and 70 automated tests.
+- **Status:** Working end-to-end prototype: FastAPI backend with role-based sign-in, React frontend, and 74 automated tests.
 
 ---
 
@@ -26,6 +26,7 @@ A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-excha
 12. [Limitations & Risks](#limitations--risks)
 13. [Use of AI Assistance](#use-of-ai-assistance)
 14. [Reflection](#reflection)
+15. [Contributing & License](#contributing--license)
 
 ---
 
@@ -114,15 +115,17 @@ ar-fx-sync-prototype/
 │   ├── auth.py            # Sign-in, sessions, role checks
 │   ├── seed_demo.py       # Demo data covering every stage and exception
 │   └── requirements.txt
-├── tests/                 # 70 pytest tests, grouped by requirement
+├── tests/                 # 74 pytest tests, grouped by requirement
 ├── frontend/
 │   └── src/
 │       ├── pages/         # Dashboard, Invoices, Review Workbench, Outbox & Audit, Demo Controls, Login
 │       ├── api.js         # fetch wrapper (bearer token, error handling)
 │       └── ui.jsx         # shared components and badges
 ├── diagrams/              # Mermaid architecture and UML diagrams
-├── .env.example           # All configuration options with safe defaults
+├── .env.example           # All configuration options with safe defaults (copy to .env)
 ├── model_card.md          # System card: rules, risks, evidence, limitations
+├── CONTRIBUTING.md        # How to run checks and the project's ground rules
+├── LICENSE                # MIT
 └── pytest.ini
 ```
 
@@ -204,7 +207,16 @@ Open **<http://localhost:5173>** and sign in. The dev server forwards `/api` to 
 
 ## Configuration
 
-Everything is optional; the defaults run fully offline. Set these as environment variables (see [`.env.example`](.env.example)):
+Everything is optional; the defaults run fully offline. To change a setting, copy the template and edit it:
+
+```powershell
+Copy-Item .env.example .env       # Windows PowerShell
+```
+```bash
+cp .env.example .env              # macOS / Linux
+```
+
+The backend loads `.env` from the repository root at startup. Variables already set in your terminal take precedence over the file. Set `ENV_FILE` to use a different file. Restart the server after editing `.env`.
 
 | Variable                                                                            | Default                                       | Purpose                                                                      |
 | ----------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------- |
@@ -296,9 +308,10 @@ Each test runs against a fresh in-memory SQLite database, so tests never touch `
 | `test_po_extraction.py`                                  | FR-03 / FR-06: full and partial extraction, review flag, base64, binary input, size limit, provenance hash                              |
 | `test_records_and_audit.py` | FR-04 / FR-05 / NFR-02: month-filtered owed total and drill-down, archive only when paid, audit coverage and hash integrity, read-only audit API, seed script |
 | `test_auth.py` | NFR-01 / NFR-04: every route requires sign-in, login/logout, bad and expired tokens, hashed storage, actor taken from the session, role separation |
+| `test_config.py` | `.env` loading, precedence over the file, and that `.env.example` documents every setting |
 | `test_invoices_and_fx.py`, `test_aging_and_workbench.py` | Original smoke tests                                                                                                                    |
 
-Current result: **70 passed**.
+Current result: **74 passed**.
 
 ---
 
@@ -395,3 +408,9 @@ Generative AI (Claude Code) was used as a development assistant: proposing the a
 Building the prototype showed that the hard part of "AI-assisted" AR is not generating text but **deciding when generated text is allowed to leave the building**. Most of the defects found were in guardrails that _looked_ correct in manual testing. Defect 2 is the clearest case: a default value in the testing tool silently satisfied a safety check, and only automated tests with deliberate failure cases exposed it. Keeping the stage logic, rate locking and approval rules deterministic made them testable and kept the AI component replaceable.
 
 The main fairness and harm risks are in _who_ receives escalating reminders and _how_ they are worded. A rigid stage schedule treats a long-standing customer with a one-day delay the same as a chronic late payer, and automated firm language can damage relationships. That is why the design keeps a person responsible for every outbound message, records their edits and overrides, and makes the copilot easy to swap or disable. See the [model card](model_card.md) for the full analysis.
+
+---
+
+## Contributing & License
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the checks and the ground rules that protect the human-approval, FX-lock and audit guarantees. Released under the [MIT License](LICENSE).

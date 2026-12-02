@@ -1,6 +1,6 @@
 # Model & System Card: AR & FX Synchronization Engine
 
-**Status:** Working end-to-end prototype (FastAPI + React) with role-based sign-in and 70 passing automated tests.
+**Status:** Working end-to-end prototype (FastAPI + React) with role-based sign-in and 74 passing automated tests.
 **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 **Demo / Run Path:** Local FastAPI + SQLite + React. From `backend/`, run `python seed_demo.py --reset`, then `python -m uvicorn main:app --reload`. From `frontend/`, run `npm install` then `npm run dev`, and open <http://localhost:5173>. Full setup and demo users are in the [README](README.md#getting-started).
 **Last updated:** 2026-12-01
@@ -65,7 +65,7 @@
 - **Test & reflect:**
   - Development started with manual Swagger checks on `INV-1001` (USD→CAD, $1,000.00, due 2026-12-08). Those runs appeared to work: `-7d` draft created, second approval returned `409`.
   - Automated tests later showed the first approval only succeeded because Swagger's default `"override_reason": "string"` bypassed the stale check. Every new draft was in fact stale.
-  - That defect and seven others (listed in §5) were fixed. The suite now has **70 passing tests** across six requirement-grouped files.
+  - That defect and seven others (listed in §5) were fixed. The suite now has **74 passing tests** across seven test files grouped by requirement.
 
 ---
 
@@ -110,7 +110,7 @@
   - Monthly owed and FX-exposure metrics.
   - Audit rows with SHA-256 hashes.
 - **Validation summary:**
-  - `pytest` → **70 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
+  - `pytest` → **74 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
   - Seed script + aging run on today's date → exactly 6 drafts, one per stage. Paid, archived, unissued and between-stage invoices are skipped.
   - `ar_engine.db` and `.env` are git-ignored.
 
@@ -173,7 +173,7 @@
 
 | Evidence | Result |
 | --- | --- |
-| Automated tests (`pytest`) | 70 passed. Each requirement has normal and failure cases (see README test table). |
+| Automated tests (`pytest`) | 74 passed. Each requirement has normal and failure cases (see README test table). |
 | Concurrency | Simulated race: a parallel claim between check and insert rolls back only the affected invoice |
 | Seed + aging smoke test | 10 seeded invoices → 7 evaluated → 6 drafts, one per stage |
 | Browser walkthrough | Sign-in → dashboard (owed $2,510.50, matching seed data) → aging run (6 drafts, rerun 0 new / 6 skipped) → edit and approve (outbox #1) → partial payment → stale-draft override prompt → CFO archives a paid invoice, has no approve controls |
