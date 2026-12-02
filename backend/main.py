@@ -1,15 +1,22 @@
+import base64
+import binascii
 from datetime import date, datetime, timezone
 from typing import List, Optional
-from fastapi import Depends, FastAPI, HTTPException, Query, status
-from sqlalchemy import func
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+import aging_service
 from aging_service import run_aging_evaluation
-from audit import record_audit_event
+from audit import compute_sha256, record_audit_event
+from config import settings
 from database import Base, engine, get_db
-from fx_service import fx_service
-from models import AuditLog, CandidateDraft, Invoice
+from dispatch import build_dispatch_gateway
+from fx_service import FxUnavailableError, UnsupportedPairError, fx_service
+from models import AuditLog, CandidateDraft, Invoice, OutboxMessage
+from po_extraction import build_po_extractor
 from schemas import (
     AgingRunRequest,
     AgingRunResponse,
@@ -17,13 +24,27 @@ from schemas import (
     ApproveDraftResponse,
     AuditLogResponse,
     CandidateDraftResponse,
+    DemoCopilotOutageRequest,
+    DemoFxOutageRequest,
+    DemoFxRateRequest,
+    FxExposureResponse,
     FxRateResponse,
+    FxVarianceResponse,
     InvoiceCreate,
     InvoiceIssueRequest,
     InvoicePaymentRequest,
     InvoiceResponse,
     MonthlyOwedResponse,
+    OutboxMessageResponse,
+    PoExtractRequest,
+    PoExtractResponse,
+    RejectDraftRequest,
 )
+
+MAX_PO_DOCUMENT_BYTES = 1_000_000
+
+dispatch_gateway = build_dispatch_gateway(settings.dispatch_provider)
+po_extractor = build_po_extractor(settings.po_extraction_provider)
 
 # Creates all tables for model classes in the database if they don't exist, that AQLAlchemy alreadt knows about. 
 # It will not automatically alter an existing table if you later add a new column or change a constraint in models.py—for schema changes on an existing SQLite file, 
@@ -34,6 +55,14 @@ app = FastAPI(
     title="AR & FX Synchronization Engine",
     version="0.1.0",
     description="Prototype backend for AR aging, FX post-issue rate locking, human-in-the-loop drafts, and audit logging.",
+)
+
+# Lets the Vite dev server (localhost:5173) call the API from the browser.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -56,7 +85,7 @@ def health_check():
 def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
     if not payload.po_number.strip():
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="po_number must be non-empty.",
         )
 
@@ -88,7 +117,7 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
         db.flush()
         record_audit_event(
             db,
-            actor_id="ar_clerk",
+            actor_id=payload.actor_id,
             action_type="INVOICE_CREATED",
             target_entity="invoice",
             target_id=invoice.id,
@@ -97,6 +126,7 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db)):
                 "po_number": invoice.po_number,
                 "subtotal_base": float(invoice.subtotal_base),
                 "status": invoice.status,
+                "po_source_hash": payload.po_source_hash,
             },
         )
         db.commit()
@@ -141,7 +171,7 @@ def issue_invoice(
     if invoice.archived_at is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot issue an archived invoice.")
     if not invoice.po_number or not invoice.po_number.strip():
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invoice requires a PO number.")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invoice requires a PO number.")
 
     try:
         fx_service.lock_rate_on_issue(
@@ -153,9 +183,25 @@ def issue_invoice(
         db.commit()
         db.refresh(invoice)
         return invoice
-    except ValueError as exc:
+    except UnsupportedPairError as exc:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except FxUnavailableError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
+@app.get("/api/v1/invoices/{invoice_id}/fx-variance", response_model=FxVarianceResponse)
+def get_invoice_fx_variance(invoice_id: int, db: Session = Depends(get_db)):
+    invoice = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+    if not invoice:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found.")
+    if invoice.exchange_rate_locked is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Invoice has no locked FX rate yet; issue it first.",
+        )
+    return _variance_response(invoice)
 
 
 @app.post("/api/v1/invoices/{invoice_id}/pay", response_model=InvoiceResponse)
@@ -250,8 +296,87 @@ def get_fx_rate(
             rate=rate,
             is_stale=is_stale,
         )
-    except ValueError as exc:
+    except UnsupportedPairError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except FxUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+
+
+def _variance_response(invoice: Invoice) -> FxVarianceResponse:
+    try:
+        variance = fx_service.calculate_unrealized_variance(invoice)
+    except UnsupportedPairError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except FxUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    base = invoice.base_currency.upper()
+    return FxVarianceResponse(
+        invoice_id=invoice.id,
+        invoice_number=invoice.invoice_number,
+        base_currency=base,
+        foreign_currency=(invoice.foreign_currency or base).upper(),
+        fx_locked_from_stale=bool(invoice.fx_locked_from_stale),
+        **variance.__dict__,
+    )
+
+
+@app.get("/api/v1/metrics/fx-exposure", response_model=FxExposureResponse)
+def get_fx_exposure(db: Session = Depends(get_db)):
+    """Unrealized FX gain/loss across all open, issued invoices (internal reporting only)."""
+    open_invoices = (
+        db.query(Invoice)
+        .filter(
+            Invoice.archived_at.is_(None),
+            Invoice.exchange_rate_locked.is_not(None),
+            Invoice.status.notin_(["paid", "void", "draft", "archived"]),
+            Invoice.balance_due > 0,
+        )
+        .order_by(Invoice.id.asc())
+        .all()
+    )
+    rows = [_variance_response(inv) for inv in open_invoices]
+    return FxExposureResponse(
+        invoice_count=len(rows),
+        locked_from_stale_count=sum(1 for row in rows if row.fx_locked_from_stale),
+        total_unrealized_gain_loss_base=round(sum(row.unrealized_gain_loss_base for row in rows), 2),
+        invoices=rows,
+    )
+
+
+# --- PO Document Extraction ---
+
+@app.post("/api/v1/documents/extract-po", response_model=PoExtractResponse)
+def extract_po(payload: PoExtractRequest):
+    """Suggests invoice fields from a PO document. Creates nothing: a human reviews and submits."""
+    if payload.content_text is not None:
+        content = payload.content_text.encode("utf-8")
+    else:
+        try:
+            content = base64.b64decode(payload.content_base64, validate=True)
+        except (binascii.Error, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="content_base64 is not valid base64."
+            )
+    if not content:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Document is empty.")
+    if len(content) > MAX_PO_DOCUMENT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="Document exceeds 1 MB limit.")
+
+    result = po_extractor.extract(content, payload.filename)
+    return PoExtractResponse(
+        filename=payload.filename,
+        source_hash=compute_sha256(content),
+        po_number=result.po_number,
+        customer_id=result.customer_id,
+        subtotal_base=result.subtotal_base,
+        base_currency=result.base_currency,
+        foreign_currency=result.foreign_currency,
+        due_date=result.due_date,
+        confidence=result.confidence,
+        needs_review=result.confidence < settings.po_confidence_threshold or result.po_number is None,
+        field_confidence=result.field_confidence,
+        warnings=result.warnings,
+    )
 
 
 # --- Aging & Workbench ---
@@ -283,22 +408,34 @@ def list_pending_drafts(
     )
 
 
-@app.post("/api/v1/workbench/approve-draft", response_model=ApproveDraftResponse)
-def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
-    draft = db.query(CandidateDraft).filter(CandidateDraft.id == payload.draft_id).first()
+def _load_pending_draft(db: Session, draft_id: int, action: str) -> tuple:
+    draft = db.query(CandidateDraft).filter(CandidateDraft.id == draft_id).first()
     if not draft:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Candidate draft not found.")
     if draft.status != "pending_review":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Draft is already in status '{draft.status}' and cannot be approved again.",
+            detail=f"Draft is already in status '{draft.status}' and cannot be {action}.",
         )
-
     invoice = db.query(Invoice).filter(Invoice.id == draft.invoice_id).first()
     if not invoice:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Associated invoice not found.")
+    return draft, invoice
 
-    # Guardrail 1: Invoice already paid or no balance remaining
+
+@app.post("/api/v1/workbench/approve-draft", response_model=ApproveDraftResponse)
+def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
+    """The only path that queues a customer notice: a named human approves it (NFR-01)."""
+    draft, invoice = _load_pending_draft(db, payload.draft_id, "approved again")
+
+    # Guardrail 0: archived invoices are retained for records only (FR-05)
+    if invoice.archived_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Conflict: Invoice is archived; draft cannot be approved.",
+        )
+
+    # Guardrail 1: Invoice already paid or no balance remaining (cannot be overridden)
     if invoice.status == "paid" or float(invoice.balance_due) <= 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -315,9 +452,21 @@ def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
         )
 
     now_utc = datetime.now(timezone.utc)
-    old_status = draft.status
+    old_value = {
+        "status": draft.status,
+        "email_subject": draft.email_subject,
+        "email_body": draft.email_body,
+    }
+    new_subject = payload.edited_subject.strip() if payload.edited_subject else draft.email_subject
+    new_body = payload.edited_body.strip() if payload.edited_body else draft.email_body
+    was_edited = new_subject != draft.email_subject or new_body != draft.email_body
+
+    draft.email_subject = new_subject
+    draft.email_body = new_body
     draft.status = "approved"
     draft.updated_at = now_utc
+
+    outbox_message = dispatch_gateway.enqueue_notice(db, draft, invoice)
 
     record_audit_event(
         db,
@@ -325,11 +474,15 @@ def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
         action_type="DRAFT_APPROVED",
         target_entity="candidate_draft",
         target_id=draft.id,
-        old_value={"status": old_status},
+        old_value=old_value,
         new_value={
             "status": draft.status,
             "invoice_id": invoice.id,
             "override_reason": payload.override_reason,
+            "was_edited": was_edited,
+            "email_subject": draft.email_subject if was_edited else None,
+            "email_body": draft.email_body if was_edited else None,
+            "outbox_message_id": outbox_message.id,
         },
     )
     db.commit()
@@ -338,15 +491,43 @@ def approve_draft(payload: ApproveDraftRequest, db: Session = Depends(get_db)):
         draft_id=draft.id,
         invoice_id=invoice.id,
         draft_status=draft.status,
-        message="Draft approved and logged for dispatch.",
+        was_edited=was_edited,
+        outbox_message_id=outbox_message.id,
+        message="Draft approved and queued in the outbox.",
     )
+
+
+@app.post("/api/v1/workbench/reject-draft", response_model=CandidateDraftResponse)
+def reject_draft(payload: RejectDraftRequest, db: Session = Depends(get_db)):
+    """Reviewer declines to send. The stage stays claimed, so the engine won't re-draft it."""
+    draft, invoice = _load_pending_draft(db, payload.draft_id, "rejected")
+    old_status = draft.status
+    draft.status = "rejected"
+    draft.updated_at = datetime.now(timezone.utc)
+    record_audit_event(
+        db,
+        actor_id=payload.actor_id,
+        action_type="DRAFT_REJECTED",
+        target_entity="candidate_draft",
+        target_id=draft.id,
+        old_value={"status": old_status},
+        new_value={"status": draft.status, "invoice_id": invoice.id, "reason": payload.reason},
+    )
+    db.commit()
+    db.refresh(draft)
+    return draft
+
+
+@app.get("/api/v1/outbox", response_model=List[OutboxMessageResponse])
+def list_outbox(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
+    return db.query(OutboxMessage).order_by(OutboxMessage.id.desc()).limit(limit).all()
 
 
 # --- Metrics & Audit ---
 
 @app.get("/api/v1/metrics/monthly-owed", response_model=MonthlyOwedResponse)
 def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = Depends(get_db)):
-    eval_date = as_of or datetime.now(timezone.utc).date()
+    eval_date = as_of or date.today()  # local business day, matches the aging engine
     open_invoices = (
         db.query(Invoice)
         .filter(
@@ -367,3 +548,44 @@ def get_monthly_owed(as_of: Optional[date] = Query(default=None), db: Session = 
 @app.get("/api/v1/audit-logs", response_model=List[AuditLogResponse])
 def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
     return db.query(AuditLog).order_by(AuditLog.id.desc()).limit(limit).all()
+
+# --- Demo controls (local demos only; disable with ENABLE_DEMO_ENDPOINTS=false) ---
+
+demo_router = APIRouter(prefix="/api/v1/demo", tags=["demo"])
+
+
+def _mock_only(component, name: str):
+    if not hasattr(component, "fail"):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{name} is not the mock adapter.")
+    return component
+
+
+@demo_router.post("/fx-outage")
+def demo_fx_outage(payload: DemoFxOutageRequest):
+    """Simulate the FX provider going down (exercise NFR-05 stale fallback)."""
+    _mock_only(fx_service.provider, "FX provider").fail = payload.enabled
+    if payload.enabled:
+        # Expire cached quotes so the next lookup must hit the (failing) provider.
+        for base, quote in list(fx_service._cache.keys()):
+            fx_service.force_stale(base, quote)
+    return {"fx_outage": payload.enabled}
+
+
+@demo_router.post("/fx-rate")
+def demo_set_fx_rate(payload: DemoFxRateRequest):
+    """Move a mock market rate to show that issued invoices keep their locked rate."""
+    provider = _mock_only(fx_service.provider, "FX provider")
+    provider.set_rate(payload.base_currency, payload.quote_currency, payload.rate)
+    fx_service.force_stale(payload.base_currency, payload.quote_currency)
+    return {"base_currency": payload.base_currency.upper(), "quote_currency": payload.quote_currency.upper(), "rate": payload.rate}
+
+
+@demo_router.post("/copilot-outage")
+def demo_copilot_outage(payload: DemoCopilotOutageRequest):
+    """Simulate the draft copilot failing during an aging run."""
+    _mock_only(aging_service.copilot_service, "Copilot").fail = payload.enabled
+    return {"copilot_outage": payload.enabled}
+
+
+if settings.enable_demo_endpoints:
+    app.include_router(demo_router)
