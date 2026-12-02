@@ -20,6 +20,7 @@ from sqlalchemy.pool import StaticPool
 
 import aging_service
 import main
+from copilot import MockDraftCopilotService
 from database import Base, get_db
 from fx_service import MockFxProvider, fx_service
 
@@ -58,9 +59,10 @@ def db_session(db_engine):
 
 @pytest.fixture(autouse=True)
 def reset_in_memory_state():
-    """Reset module-level singletons (FX cache/provider, aging locks) between tests."""
+    """Reset module-level singletons (FX cache/provider, copilot, aging locks) between tests."""
     fx_service.provider = MockFxProvider()
     fx_service._cache.clear()
+    aging_service.copilot_service = MockDraftCopilotService()
     aging_service._invoice_locks.clear()
     yield
     fx_service._cache.clear()
