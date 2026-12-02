@@ -1,0 +1,109 @@
+# defines the four tables (invoices, candidate_drafts, notification_dispatches, audit_logs) 
+# and their constraints (po_number, exchange_rate_locked, archived_at, and UNIQUE (invoice_id, aging_stage))
+
+from datetime import datetime, timezone
+from sqlalchemy import (
+    Column,
+    Integer,
+    String,
+    Numeric,
+    Date,
+    DateTime,
+    Text,
+    ForeignKey,
+    UniqueConstraint,
+    CheckConstraint,
+    Index,
+    JSON,
+)
+from sqlalchemy.orm import relationship
+from database import Base
+
+
+def utcnow():
+    return datetime.now(timezone.utc)
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_number = Column(String(64), unique=True, nullable=False)
+    customer_id = Column(Integer, nullable=False)
+    po_number = Column(String(128), nullable=False)  # Enforces FR-03
+
+    base_currency = Column(String(3), nullable=False, default="USD")
+    foreign_currency = Column(String(3), nullable=True)
+    exchange_rate_locked = Column(Numeric(12, 6), nullable=True)  # Enforces FR-02
+
+    subtotal_base = Column(Numeric(14, 2), nullable=False)
+    total_foreign = Column(Numeric(14, 2), nullable=True)
+    balance_due = Column(Numeric(14, 2), nullable=False)
+
+    issue_date = Column(Date, nullable=False)
+    due_date = Column(Date, nullable=False)
+    status = Column(String(20), nullable=False, default="draft")
+    aging_stage = Column(String(20), nullable=False, default="current")
+
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    archived_at = Column(DateTime(timezone=True), nullable=True)  # Enforces FR-05 (7-yr soft delete)
+
+    drafts = relationship("CandidateDraft", back_populates="invoice")
+    dispatches = relationship("NotificationDispatch", back_populates="invoice")
+
+    __table_args__ = (
+        CheckConstraint("length(trim(po_number)) > 0", name="ck_invoices_po_nonempty"),
+        Index("idx_invoices_aging", "status", "due_date"),
+        Index("idx_invoices_customer", "customer_id"),
+    )
+
+
+class CandidateDraft(Base):
+    __tablename__ = "candidate_drafts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False)
+    aging_stage = Column(String(32), nullable=False)
+    po_number = Column(String(128), nullable=False)
+    invoice_snapshot_updated_at = Column(DateTime(timezone=True), nullable=False)
+
+    suggested_tone = Column(String(32), nullable=False)
+    email_subject = Column(String(255), nullable=False)
+    email_body = Column(Text, nullable=False)
+    status = Column(String(20), nullable=False, default="pending_review")
+
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    invoice = relationship("Invoice", back_populates="drafts")
+
+
+class NotificationDispatch(Base):
+    __tablename__ = "notification_dispatches"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id", ondelete="RESTRICT"), nullable=False)
+    aging_stage = Column(String(32), nullable=False)
+    candidate_draft_id = Column(Integer, ForeignKey("candidate_drafts.id", ondelete="SET NULL"), nullable=True)
+    dispatched_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    invoice = relationship("Invoice", back_populates="dispatches")
+
+    __table_args__ = (
+        UniqueConstraint("invoice_id", "aging_stage", name="uq_invoice_stage"),
+    )
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_timestamp = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    actor_id = Column(String(64), nullable=False)
+    action_type = Column(String(64), nullable=False)
+    target_entity = Column(String(64), nullable=False)
+    target_id = Column(Integer, nullable=False)
+    old_value = Column(JSON, nullable=True)
+    new_value = Column(JSON, nullable=True)
+    source_hash = Column(String(64), nullable=False)

@@ -1,0 +1,208 @@
+classDiagram
+    direction TB
+
+    %% =========================
+    %% Domain Entities (SQLite)
+    %% =========================
+    class Invoice {
+        +int id
+        +string invoice_number
+        +int customer_id
+        +string po_number
+        +string base_currency
+        +string foreign_currency
+        +Decimal exchange_rate_locked
+        +Decimal subtotal_base
+        +Decimal total_foreign
+        +Decimal balance_due
+        +date issue_date
+        +date due_date
+        +InvoiceStatus status
+        +AgingStage aging_stage
+        +datetime created_at
+        +datetime updated_at
+        +datetime archived_at
+        +finalizeAndIssue(rate: Decimal) void
+        +recordPayment(amount: Decimal) void
+        +softDelete(actorId: string) void
+    }
+
+    class CandidateDraft {
+        +int id
+        +int invoice_id
+        +string aging_stage
+        +string po_number
+        +datetime invoice_snapshot_updated_at
+        +DraftTone suggested_tone
+        +string email_subject
+        +string email_body
+        +DraftStatus status
+        +datetime created_at
+        +datetime updated_at
+        +isFresh(currentInvoiceUpdatedAt: datetime) bool
+        +approve(editedSubject: string, editedBody: string) void
+        +reject() void
+    }
+
+    class NotificationDispatch {
+        +int id
+        +int invoice_id
+        +string aging_stage
+        +int candidate_draft_id
+        +datetime dispatched_at
+    }
+
+    class AuditLog {
+        +int id
+        +datetime event_timestamp
+        +string actor_id
+        +string action_type
+        +string target_entity
+        +int target_id
+        +json old_value
+        +json new_value
+        +string source_hash
+    }
+
+    %% =========================
+    %% Enums / Value Types
+    %% =========================
+    class InvoiceStatus {
+        <<enumeration>>
+        draft
+        issued
+        paid
+        delinquent
+        archived
+    }
+
+    class AgingStage {
+        <<enumeration>>
+        current
+        minus_7
+        due
+        plus_1
+        plus_7
+        plus_14
+        plus_30
+    }
+
+    class DraftStatus {
+        <<enumeration>>
+        pending_review
+        approved
+        rejected
+        modified
+    }
+
+    class DraftTone {
+        <<enumeration>>
+        collaborative
+        polite_reminder
+        urgent
+        formal_demand
+    }
+
+    %% =========================
+    %% Core Application Services
+    %% =========================
+    class FxSynchronizationService {
+        -int cacheTtlSeconds = 3600
+        -FxProvider fxProvider
+        -CacheStore cache
+        +getSpotRate(base: string, quote: string) FxQuote
+        +freezeRateOnIssue(invoice: Invoice) Decimal
+        +calculateUnrealizedVariance(invoice: Invoice) Decimal
+    }
+
+    class InvoiceAgingScheduler {
+        -CacheStore lockCache
+        -DraftCopilotService copilotService
+        +evaluateOpenInvoices(asOfDate: date) List~CandidateDraft~
+        -determineStage(dueDate: date, asOfDate: date) AgingStage
+        -acquireProcessingLock(invoiceId: int, stage: string) bool
+    }
+
+    class HumanReviewWorkbenchController {
+        -DispatchGateway dispatchGateway
+        -AuditLedgerService auditService
+        +listPendingDrafts() List~CandidateDraft~
+        +approveAndDispatch(draftId: int, payload: ApprovalRequest, actorId: string) DispatchResult
+        +rejectDraft(draftId: int, actorId: string) void
+    }
+
+    class AuditLedgerService {
+        +recordEvent(actorId: string, actionType: string, entity: string, targetId: int, oldVal: dict, newVal: dict, rawPayload: string) AuditLog
+        +computeSha256(payload: string) string
+    }
+
+    %% =========================
+    %% Pluggable Adapters
+    %% =========================
+    class FxProvider {
+        <<interface>>
+        +fetchLatestRate(base: string, quote: string) Decimal
+    }
+
+    class MockFxProvider {
+        +fetchLatestRate(base: string, quote: string) Decimal
+    }
+
+    class PoExtractionAdapter {
+        <<interface>>
+        +extractMetadata(fileBytes: bytes, filename: string) PoExtractionResult
+    }
+
+    class MockPoExtractionAdapter {
+        +extractMetadata(fileBytes: bytes, filename: string) PoExtractionResult
+    }
+
+    class DraftCopilotService {
+        <<interface>>
+        +generateNotice(invoice: Invoice, stage: AgingStage, priorDefaults: int) CandidateDraft
+    }
+
+    class MockDraftCopilotService {
+        +generateNotice(invoice: Invoice, stage: AgingStage, priorDefaults: int) CandidateDraft
+    }
+
+    class DispatchGateway {
+        <<interface>>
+        +enqueueNotice(draft: CandidateDraft, invoice: Invoice) string
+    }
+
+    class MockDispatchGateway {
+        +enqueueNotice(draft: CandidateDraft, invoice: Invoice) string
+    }
+
+    %% =========================
+    %% Relationships
+    %% =========================
+    Invoice "1" --> "0..*" CandidateDraft : generates
+    Invoice "1" --> "0..*" NotificationDispatch : deduplicates_by_stage
+    CandidateDraft "0..1" <-- "0..*" NotificationDispatch : linked_to
+    Invoice ..> AuditLog : audited_in
+    CandidateDraft ..> AuditLog : audited_in
+
+    Invoice --> InvoiceStatus
+    Invoice --> AgingStage
+    CandidateDraft --> DraftStatus
+    CandidateDraft --> DraftTone
+
+    FxSynchronizationService --> FxProvider
+    FxSynchronizationService ..> Invoice : locks_rate_on
+    FxSynchronizationService ..> AuditLedgerService : logs
+
+    InvoiceAgingScheduler --> DraftCopilotService
+    InvoiceAgingScheduler ..> Invoice : evaluates
+    InvoiceAgingScheduler ..> NotificationDispatch : enforces_unique_stage
+
+    HumanReviewWorkbenchController --> DispatchGateway
+    HumanReviewWorkbenchController --> AuditLedgerService
+    HumanReviewWorkbenchController ..> CandidateDraft : verifies_freshness
+    HumanReviewWorkbenchController ..> Invoice : verifies_unpaid
+
+    FxProvider <|.. MockFxProvider
+    PoExtractionAdapter <|.. MockPoExtractionAdapter
+    DraftCopilotService <|.. MockDraftCopilotService
+    DispatchGateway <|.. MockDispatchGateway

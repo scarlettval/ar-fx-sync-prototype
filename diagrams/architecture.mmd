@@ -1,0 +1,62 @@
+flowchart TB
+    %% Styling
+    classDef ui fill:#eff6ff,stroke:#2563eb,stroke-width:2px,color:#1e3a8a
+    classDef api fill:#f0fdf4,stroke:#16a34a,stroke-width:2px,color:#14532d
+    classDef logic fill:#fefce8,stroke:#ca8a04,stroke-width:2px,color:#713f12
+    classDef ai fill:#faf5ff,stroke:#9333ea,stroke-width:2px,color:#581c87
+    classDef data fill:#f8fafc,stroke:#475569,stroke-width:2px,color:#0f172a
+    classDef ext fill:#fff7ed,stroke:#ea580c,stroke-width:2px,color:#7c2d12
+
+    subgraph UI["Frontend Layer — React (Vite + Tailwind CSS)"]
+        PO_UI["PO Upload & Invoice Form<br/>(PO String + FX Rate Preview)"]:::ui
+        WB_UI["Human Review Workbench<br/>(Draft Inspector, Edit, Approve/Reject)"]:::ui
+        DASH_UI["AR & FX Dashboard<br/>(Monthly Owed, Locked vs. Stale FX, Audit Log)"]:::ui
+    end
+
+    subgraph API["Backend API & Orchestration — Python (FastAPI)"]
+        ROUTER["FastAPI Routers & Pydantic Validation<br/>(/invoices, /documents/extract-po, /workbench/approve-draft, /metrics)"]:::api
+        AGING["Aging & Deduplication Service<br/>(6 Stages: -7, due, +1, +7, +14, +30)"]:::logic
+        FX_SVC["FX Synchronization Service<br/>(60m TTL Cache + Post-Issue Rate Lock)"]:::logic
+        GATE["Pre-Dispatch Guard & Audit Logger<br/>(Unpaid + Freshness Check -> 409 on Conflict)"]:::logic
+    end
+
+    subgraph ADAPTERS["Pluggable Adapters (Deterministic Mock Default / Env-Configurable)"]
+        FX_ADAPTER["FxProvider Adapter<br/>(Mock / External FX API + Fallback)"]:::ext
+        DOC_ADAPTER["PoExtractionAdapter<br/>(Mock / OCR-LLM Parser + Confidence Gate)"]:::ext
+        LLM_ADAPTER["DraftCopilotService Adapter<br/>(Mock / Local or Cloud LLM -> Inert Draft)"]:::ai
+        SMTP_ADAPTER["DispatchGateway Adapter<br/>(Mock Outbox / SMTP Sender)"]:::ext
+    end
+
+    subgraph STORE["Persistence & Ephemeral State — SQLite + Cache/Lock Layer"]
+        DB[("SQLite (ar_engine.db)<br/>• invoices (locked rate, po_number, archived_at)<br/>• candidate_drafts (snapshot timestamp)<br/>• notification_dispatches (UNIQUE invoice_id, stage)<br/>• audit_logs (immutable history)")]:::data
+        CACHE["In-Memory / Lightweight Cache & Lock<br/>(60m FX TTL + Short Processing Lock)"]:::data
+    end
+
+    %% User & Frontend to API
+    PO_UI -->|"POST /invoices & /documents/extract-po"| ROUTER
+    WB_UI -->|"GET drafts / POST /workbench/approve-draft"| ROUTER
+    DASH_UI -->|"GET /metrics/monthly-owed & audit logs"| ROUTER
+
+    %% Core Backend Flows
+    ROUTER --> FX_SVC
+    ROUTER --> DOC_ADAPTER
+    ROUTER --> GATE
+    ROUTER --> AGING
+
+    %% FX & Rate Freezing
+    FX_SVC --> CACHE
+    FX_SVC --> FX_ADAPTER
+    FX_SVC -->|"Freeze exchange_rate_locked on issue"| DB
+
+    %% Document & Aging to Copilot
+    DOC_ADAPTER -->|"Extracted PO & confidence"| ROUTER
+    AGING -->|"Check lock & UNIQUE(invoice_id, stage)"| CACHE
+    AGING -->|"Durable dedup record"| DB
+    AGING -->|"Trigger candidate draft"| LLM_ADAPTER
+    LLM_ADAPTER -->|"Write inert pending_review draft"| DB
+
+    %% Human Approval & Dispatch Guard
+    GATE -->|"Verify balance_due > 0 & draft freshness"| DB
+    GATE -->|"409 Conflict if paid or stale"| WB_UI
+    GATE -->|"Enqueue approved notice (Human Click Only)"| SMTP_ADAPTER
+    GATE -->|"Append immutable audit entry"| DB
