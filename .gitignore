@@ -8,3 +8,9 @@ venv/
 *.db
 # Private planning material (kept locally, not published)
 useful-background-info/
+
+node_modules/
+dist/
+
+# Local Claude Code preview config (machine-specific paths)
+.claude/launch.json
