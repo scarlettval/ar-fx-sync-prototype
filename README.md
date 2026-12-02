@@ -6,7 +6,7 @@ A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-excha
 - **Author:** Scarlett Valencia Pulido
 - **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 - **Stack:** Python (FastAPI) + SQLite + React (Vite + Tailwind CSS)
-- **Status:** Backend complete and covered by 57 automated tests. React frontend in progress (`frontend/`); until it lands, the demo runs through the interactive API docs at `/docs`.
+- **Status:** Working end-to-end prototype: FastAPI backend with role-based sign-in, React frontend, and 70 automated tests.
 
 ---
 
@@ -46,7 +46,7 @@ The client sells heavy machinery, tools and energy equipment to contractors, inc
 | Candidate-output reviewer    | Account Manager                       | Reviews, edits, approves or rejects every draft reminder  |
 | Action owner                 | Account Manager                       | Their approval is the only path to the outbox             |
 | Result consumer              | Client AP team, CFO                   | Receive reminders; read the owed and FX-exposure metrics  |
-| Consequential decision maker | CFO / Controller                      | Archival policy and overrides (recorded in the audit log) |
+| Consequential decision maker | CFO / Controller                      | The only role that can archive invoices; reads every dashboard |
 
 ---
 
@@ -60,8 +60,9 @@ The client sells heavy machinery, tools and energy equipment to contractors, inc
 | **FR-04** Dashboard metric | `GET /metrics/monthly-owed` sums `balance_due` of open, issued invoices **due in the current calendar month** (or the month of `as_of`). `GET /metrics/monthly-owed/invoices` is the drill-down list behind the number. | `main.py` |
 | **FR-05** Soft delete | `DELETE` archives only **fully paid** invoices (balance 0); anything still owed returns 409. Archiving sets `archived_at`, keeps the row, hides it from active queries and audits the actor. | `main.py` |
 | **FR-06** Extraction & draft copilot | PO text is parsed into _suggested_ fields with a confidence score. The copilot writes stage- and tone-specific drafts. Both are swappable adapters with deterministic mocks.                                                                         | `po_extraction.py`, `copilot.py`    |
-| **NFR-01** Human authority           | Drafts are inert (`pending_review`). Only `POST /workbench/approve-draft` queues a notice. Approval is blocked (409) if the invoice is paid, archived or changed since the draft, unless a real override reason is given.                            | `main.py`, `dispatch.py`            |
+| **NFR-01** Human authority           | Drafts are inert (`pending_review`). Only a **signed-in Account Manager** can approve, and approval is the only path to the outbox. It is blocked (409) if the invoice is paid, archived or changed since the draft, unless a real override reason is given. | `main.py`, `auth.py`, `dispatch.py` |
 | **NFR-02** Provenance                | Every create, issue, payment, draft, approval, rejection and archive writes an audit row with old value, new value, actor and a SHA-256 hash. PO documents are hashed, and the hash can be linked to the invoice.                                    | `audit.py`                          |
+| **NFR-04** Access control (partial)  | Sign-in with scrypt-hashed passwords and expiring bearer tokens (only their SHA-256 is stored). Role checks: Account Manager creates, issues, ages and approves; CFO archives. The audit actor always comes from the session, never the request. | `auth.py` |
 | **NFR-05** Fault tolerance           | If the FX provider fails, the last cached rate is used and marked stale; with no cached rate the API returns 503. If the copilot fails, the run continues, the failure is logged, and the stage is retried on the next run.                          | `fx_service.py`, `aging_service.py` |
 
 ---
@@ -70,7 +71,8 @@ The client sells heavy machinery, tools and energy equipment to contractors, inc
 
 ```mermaid
 flowchart LR
-    UI["React UI (in progress)<br/>or Swagger /docs"] -->|JSON over HTTP| API["FastAPI routers<br/>+ Pydantic validation"]
+    UI["React UI<br/>(Vite + Tailwind)"] -->|"JSON + bearer token"| AUTH["Sign-in & role checks"]
+    AUTH --> API["FastAPI routers<br/>+ Pydantic validation"]
     API --> AGING["Aging engine<br/>6 stages + dedup"]
     API --> FX["FX service<br/>60m cache, lock on issue"]
     API --> GUARD["Approval guardrails<br/>paid / stale / archived -> 409"]
@@ -78,7 +80,7 @@ flowchart LR
     GUARD --> OUTBOX["DispatchGateway<br/>(mock outbox)"]
     API --> PO["PoExtractionAdapter<br/>(mock)"]
     FX --> FXP["FxProvider<br/>(mock)"]
-    AGING & FX & GUARD & OUTBOX --> DB[("SQLite<br/>invoices, drafts, stage claims,<br/>outbox, audit_logs")]
+    AGING & FX & GUARD & OUTBOX & AUTH --> DB[("SQLite<br/>invoices, drafts, stage claims,<br/>outbox, users, sessions, audit_logs")]
 ```
 
 Detailed design diagrams are in [`diagrams/architecture.mmd`](diagrams/architecture.mmd) and [`diagrams/uml.mmd`](diagrams/uml.mmd).
@@ -88,6 +90,7 @@ Detailed design diagrams are in [`diagrams/architecture.mmd`](diagrams/architect
 - **Deterministic rules decide; the AI only drafts.** Stage timing, rate locking and the approval guards are plain code with tests. The copilot can only propose text that a person must approve.
 - **Adapters with mock defaults.** The FX provider, copilot, dispatch and PO extraction each sit behind an interface, so the prototype runs offline with no API keys and gives repeatable demo results. Real providers plug in through environment variables.
 - **Duplicate prevention in the database.** The `UNIQUE(invoice_id, aging_stage)` constraint is the final guard against duplicates, backed by a per-invoice lock and a savepoint per invoice.
+- **Identity from the session, not the request.** Every write takes its actor from the signed-in user, so the audit log records verified people. Sign-in is deliberately small and isolated in `auth.py`, so a real deployment can swap in the client's SSO without changing the role checks.
 - **Planned vs. implemented stack.** Assignment 2 targeted the client's on-premises Laravel ERP. The prototype uses FastAPI + SQLite + React so a reviewer can clone and run it in minutes without PHP, Composer, MySQL or Redis. Pydantic enforces the request contracts from the design report, and an in-memory cache stands in for Redis. The domain model, guardrails and API contracts carry over unchanged.
 
 ---
@@ -108,10 +111,15 @@ ar-fx-sync-prototype/
 │   ├── dispatch.py        # DispatchGateway + mock outbox
 │   ├── po_extraction.py   # PoExtractionAdapter + mock
 │   ├── audit.py           # SHA-256 audit writer
+│   ├── auth.py            # Sign-in, sessions, role checks
 │   ├── seed_demo.py       # Demo data covering every stage and exception
 │   └── requirements.txt
-├── tests/                 # 57 pytest tests, grouped by requirement
-├── frontend/              # React + Vite + Tailwind (in progress)
+├── tests/                 # 70 pytest tests, grouped by requirement
+├── frontend/
+│   └── src/
+│       ├── pages/         # Dashboard, Invoices, Review Workbench, Outbox & Audit, Demo Controls, Login
+│       ├── api.js         # fetch wrapper (bearer token, error handling)
+│       └── ui.jsx         # shared components and badges
 ├── diagrams/              # Mermaid architecture and UML diagrams
 ├── .env.example           # All configuration options with safe defaults
 ├── model_card.md          # System card: rules, risks, evidence, limitations
@@ -126,7 +134,7 @@ ar-fx-sync-prototype/
 
 - **Python 3.11+** (developed and tested on 3.13)
 - **Git**
-- **Node.js 20.19+ or 22.12+**, only for the frontend once it is complete
+- **Node.js 20.19+ or 22.12+** (for the frontend)
 
 ### 1. Clone and create a virtual environment
 
@@ -159,7 +167,14 @@ cd backend
 python seed_demo.py --reset
 ```
 
-This creates `backend/ar_engine.db` with 10 invoices: one at each aging stage (relative to today's date), plus a paid, an archived, an unissued and a partially paid invoice. `--reset` **deletes all existing rows** first. Leave it off to only add missing demo invoices.
+This creates `backend/ar_engine.db` with 10 invoices: one at each aging stage (relative to today's date), plus a paid, an archived, an unissued and a partially paid invoice. `--reset` **deletes all existing invoice data** first. Leave it off to only add missing demo invoices.
+
+It also creates two demo users. Their password is the `DEMO_USER_PASSWORD` setting (default `demo-password`, see [Configuration](#configuration)):
+
+| Username          | Role             | Can                                                       |
+| ----------------- | ---------------- | --------------------------------------------------------- |
+| `account.manager` | Account Manager  | Create, issue and pay invoices; run aging; approve or reject drafts |
+| `cfo`             | CFO / Controller | Read everything; archive fully paid invoices              |
 
 ### 4. Run the API
 
@@ -169,7 +184,19 @@ From `backend/`:
 python -m uvicorn main:app --reload
 ```
 
-Open **<http://127.0.0.1:8000/docs>** for the interactive API, or check <http://127.0.0.1:8000/health>.
+The API is at <http://127.0.0.1:8000> (health check: `/health`). To call it from `/docs`, use `POST /api/v1/auth/login`, then click **Authorize** and paste the `access_token`.
+
+### 5. Run the frontend
+
+In a second terminal, from the repository root:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open **<http://localhost:5173>** and sign in. The dev server forwards `/api` to the backend on port 8000.
 
 > **Schema changes:** the app creates missing tables but does not alter existing ones. If you pull a version that changes `models.py`, stop the server, delete `backend/ar_engine.db`, and re-run the seed script.
 
@@ -186,29 +213,32 @@ Everything is optional; the defaults run fully offline. Set these as environment
 | `PO_CONFIDENCE_THRESHOLD`                                                           | `0.8`                                         | Extractions below this are flagged `needs_review`                            |
 | `CORS_ORIGINS`                                                                      | `http://localhost:5173,http://127.0.0.1:5173` | Browser origins allowed to call the API                                      |
 | `ENABLE_DEMO_ENDPOINTS`                                                             | `true`                                        | Turns on `/api/v1/demo/*` (outage simulation). Turn off outside local demos. |
+| `DEMO_USER_PASSWORD` | `demo-password` | Password given to the demo users when first created. Local demos only. |
+| `SESSION_HOURS` | `8` | How long a sign-in lasts |
 
-No secrets are required, and `.env` files are git-ignored.
+No real secrets are required, and `.env` files are git-ignored. The demo password is a local convenience: change it before showing the app to anyone, and never reuse a real password.
 
 ---
 
 ## API Overview
 
-All routes are under `/api/v1`. Full schemas are in `/docs`.
+All routes are under `/api/v1` and, except login, require an `Authorization: Bearer <token>` header. **AM** = Account Manager only, **CFO** = CFO only, otherwise any signed-in user. Full schemas are in `/docs`.
 
 | Method & path                                                     | Purpose                                                                       |
 | ----------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `POST /invoices`                                                  | Create a draft invoice (PO required)                                          |
+| `POST /auth/login` · `POST /auth/logout` · `GET /auth/me` | Sign in (returns a token), sign out, current user |
+| `POST /invoices` (AM)                                             | Create a draft invoice (PO required)                                          |
 | `GET /invoices` · `GET /invoices/{id}`                            | List (archived hidden unless `include_archived=true`) / fetch                 |
-| `POST /invoices/{id}/issue`                                       | Issue and lock the FX rate                                                    |
-| `POST /invoices/{id}/pay`                                         | Record a full or partial payment                                              |
-| `DELETE /invoices/{id}` | Soft delete (archive); paid invoices only |
+| `POST /invoices/{id}/issue` (AM)                                     | Issue and lock the FX rate                                                    |
+| `POST /invoices/{id}/pay` (AM)                                     | Record a full or partial payment                                              |
+| `DELETE /invoices/{id}` (CFO) | Soft delete (archive); paid invoices only |
 | `GET /invoices/{id}/fx-variance`                                  | Unrealized FX gain/loss for one invoice                                       |
 | `GET /fx/rate?base=USD&quote=CAD`                                 | Current cached rate and `is_stale` flag                                       |
-| `POST /documents/extract-po`                                      | Suggest invoice fields from PO text (`content_text` or `content_base64`)      |
-| `POST /aging/run`                                                 | Evaluate aging stages (optional `as_of_date` to simulate any day)             |
+| `POST /documents/extract-po` (AM)                                    | Suggest invoice fields from PO text (`content_text` or `content_base64`)      |
+| `POST /aging/run` (AM)                                             | Evaluate aging stages (optional `as_of_date` to simulate any day)             |
 | `GET /workbench/drafts?draft_status=pending_review`               | Review queue                                                                  |
-| `POST /workbench/approve-draft`                                   | Approve (optionally with edits or an override reason) and queue in the outbox |
-| `POST /workbench/reject-draft`                                    | Reject with a required reason                                                 |
+| `POST /workbench/approve-draft` (AM)                                 | Approve (optionally with edits or an override reason) and queue in the outbox |
+| `POST /workbench/reject-draft` (AM)                                  | Reject with a required reason                                                 |
 | `GET /outbox`                                                     | Notices queued after approval                                                 |
 | `GET /metrics/monthly-owed` · `GET /metrics/monthly-owed/invoices` · `GET /metrics/fx-exposure` | Owed this month, its drill-down list, FX exposure |
 | `GET /audit-logs`                                                 | Read-only audit trail                                                         |
@@ -218,29 +248,33 @@ All routes are under `/api/v1`. Full schemas are in `/docs`.
 
 ## Demo Walkthrough
 
-With the seed data loaded and the server running, use `/docs`:
+With the seed data loaded and both servers running, open <http://localhost:5173>.
 
-**Normal path**
+**Normal path** (signed in as `account.manager`)
 
-1. `POST /aging/run` with `{}`. Six drafts are created, one per stage. Run it again: `drafts_created: 0`, `duplicates_skipped: 6`.
-2. `GET /workbench/drafts`. Each draft quotes its invoice and PO number and uses a stage-appropriate tone.
-3. `POST /workbench/approve-draft` with `{"draft_id": 1, "actor_id": "account_manager", "edited_body": "..."}`. The response includes `was_edited` and `outbox_message_id`.
-4. `GET /outbox`. Exactly one queued message, containing the edited text.
-5. `GET /audit-logs`. The approval shows old and new text, actor and hash.
+1. **Dashboard:** "Total Invoices Owed" for this month; click it to drill down to the invoices behind the number (FR-04).
+2. **Demo Controls → Run aging** for today: 6 drafts, one per stage. Run it again: 0 new, 6 skipped (FR-01).
+3. **Review Workbench:** open a draft, edit the message, then **Approve & queue**. The confirmation shows the outbox message number (NFR-01).
+4. **Outbox & Audit:** the queued notice contains your edits. The audit log shows the approval with old and new text, your username and the hash (NFR-02).
+5. **Invoices → New invoice → Use sample → Extract fields:** the PO fields fill in with a confidence score. Create the invoice, then **Issue** it to lock the rate (FR-02, FR-03, FR-06).
 
-**Exception paths**
+**Role check:** sign out, then sign in as `cfo`. The CFO can read everything and archive a *paid* invoice, but sees no create, issue or approve buttons, and the API returns 403 if called directly.
+
+**Exception paths** (UI or `/docs`)
 
 | Try this                                                                     | Expected result                                                    |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Approve the same draft again                                                 | `409` already approved                                             |
 | Pay an invoice, then approve its draft                                       | `409` paid (an override reason can't bypass this)                  |
-| Make a partial payment, then approve its draft                               | `409` invoice changed after the draft                              |
+| Make a partial payment, then approve its draft                               | `409` invoice changed after the draft; the workbench asks for an override reason |
 | ...then approve with `override_reason: "string"`                             | `422`: placeholder reasons are refused                             |
 | ...then approve with a real reason (10+ characters)                          | `200`, with the reason in the audit log                            |
 | `POST /invoices` with `po_number: "  "`                                      | `422`                                                              |
 | `POST /demo/fx-rate` (USD→CAD 1.50), then `GET /invoices/{id}`               | Locked rate unchanged; `/fx-variance` shows the gain/loss          |
 | `POST /demo/fx-outage {"enabled": true}`, then `GET /fx/rate`                | Last rate returned with `is_stale: true`                           |
 | `POST /demo/copilot-outage {"enabled": true}`, then run aging on a new stage | `generation_failures: 1`; nothing claimed; succeeds after recovery |
+| CFO tries to approve a draft, or Account Manager tries to archive | `403` with the role required |
+| Any API call without signing in | `401` |
 
 ---
 
@@ -261,9 +295,10 @@ Each test runs against a fresh in-memory SQLite database, so tests never touch `
 | `test_fx.py`                                             | FR-02 / NFR-05: rate lock under market moves, cache TTL, variance math, exposure, stale fallback, 503, unsupported pair                 |
 | `test_po_extraction.py`                                  | FR-03 / FR-06: full and partial extraction, review flag, base64, binary input, size limit, provenance hash                              |
 | `test_records_and_audit.py` | FR-04 / FR-05 / NFR-02: month-filtered owed total and drill-down, archive only when paid, audit coverage and hash integrity, read-only audit API, seed script |
+| `test_auth.py` | NFR-01 / NFR-04: every route requires sign-in, login/logout, bad and expired tokens, hashed storage, actor taken from the session, role separation |
 | `test_invoices_and_fx.py`, `test_aging_and_workbench.py` | Original smoke tests                                                                                                                    |
 
-Current result: **57 passed**.
+Current result: **70 passed**.
 
 ---
 
@@ -290,7 +325,7 @@ GET /api/v1/workbench/drafts  -> 200   (draft 1)
 POST /api/v1/workbench/approve-draft {"draft_id": 1, "override_reason": "string"}  -> 422
   "Reason must be a real explanation of at least 10 characters, not a placeholder."
 
-POST /api/v1/workbench/approve-draft {"draft_id": 1, "actor_id": "account_manager"}  -> 200
+POST /api/v1/workbench/approve-draft {"draft_id": 1}   (signed in as account.manager)  -> 200
 { "draft_status": "approved", "was_edited": false, "outbox_message_id": 1,
   "message": "Draft approved and queued in the outbox." }
 
@@ -321,6 +356,8 @@ The prototype was built in short iterations: manual checks in Swagger first, the
 | 4   | Aging defaulted to the UTC date, so evening runs evaluated "tomorrow"                                            | Smoke test of seed + aging found 1 draft instead of 6                   | Business dates use the local calendar day                                                                    |
 | 5   | Reminders showed the full invoice total after a partial payment                                                  | Review of copilot output                                                | Remaining balance × locked rate                                                                              |
 | 6   | `conftest.py` was malformed and tests shared the real database                                                   | First `pytest` run                                                      | Isolated in-memory database per test, with state reset between tests                                         |
+| 7   | Any caller could approve as anyone by typing an `actor_id`                                                       | Comparing the code against NFR-01 ("authenticated" approval)           | Sign-in with roles; the actor always comes from the session                                                  |
+| 8   | Timestamps showed UTC as local time ("Dec 2, 3:18 AM" for an evening action)                                      | Browser walkthrough of the new frontend                                 | SQLite drops the timezone; it is now re-attached as UTC when rows load                                       |
 
 Further evidence, false-positive/negative analysis and remaining risks are in [`model_card.md`](model_card.md).
 
@@ -330,12 +367,12 @@ Further evidence, false-positive/negative analysis and remaining risks are in [`
 
 **Not implemented / differs from the design report**
 
-- **No authentication or RBAC (NFR-04).** `actor_id` is supplied by the caller, so the audit log records _who claimed_ to act, not a verified identity. Data is not encrypted at rest. A production version would need SSO, roles (Account Manager vs. CFO) and TLS.
+- **Demo-grade sign-in (NFR-04 partial).** Two seeded users with a shared demo password; no sign-up, password reset, MFA or login rate limiting. Data is not encrypted at rest and there is no TLS in local runs. A production version would use the client's SSO and HTTPS behind the same role checks.
 - **No scheduler (FR-01).** The report specifies an hourly cron; the prototype runs aging when triggered (`POST /aging/run`), which also makes any date reproducible for demos.
 - **All adapters are mocks.** The FX rates are fixed demo values, the copilot uses templates rather than an LLM, PO extraction is regex over plain text (no PDF/OCR), and the outbox never sends email.
 - **FR-04** follows the report's SQL, so invoices overdue from *earlier* months are not in the monthly total; they show in the aging queue and FX exposure instead. Drafts (never issued) are excluded, a small tightening of the report's query.
 - **FR-05** retention (7 years) is not enforced, and there is no way to void a mistaken *draft* invoice, since archiving requires a zero balance.
-- **FR-03** PDF rendering of the PO and **NFR-06** print accessibility are out of scope until the frontend lands.
+- **FR-03** PDF rendering of the PO is not implemented. **NFR-06** is partly covered (labelled controls, visible keyboard focus, print styles) but has not been audited against WCAG 2.1 AA.
 - **NFR-03** (≤400 ms at 30,000 rows) has not been load-tested.
 - **Not audit-proof.** Audit hashes prove a row matches its content, but rows aren't chained, so a database administrator could delete a row without detection.
 - **Single process only.** The in-memory FX cache and per-invoice locks assume one server process; the database constraint is the guard across processes.
@@ -349,7 +386,7 @@ Further evidence, false-positive/negative analysis and remaining risks are in [`
 
 ## Use of AI Assistance
 
-Generative AI (Claude Code) was used as a development assistant: proposing the action plan, adapters, tests and documentation, and diagnosing defects. Every change was reviewed, run against the test suite and exercised in Swagger before being committed. Notable AI-assisted outputs that were revised or rejected, and how they were validated, are recorded in [`model_card.md`](model_card.md#7-ai-assistance-log). The running system uses **no** generative model at runtime; the copilot is a deterministic template adapter.
+Generative AI (Claude Code) was used as a development assistant: proposing the action plan, adapters, tests and documentation, and diagnosing defects. Every change was reviewed, run against the test suite and exercised in Swagger or the browser before being committed. Notable AI-assisted outputs that were revised or rejected, and how they were validated, are recorded in [`model_card.md`](model_card.md#7-ai-assistance-log). The running system uses **no** generative model at runtime; the copilot is a deterministic template adapter.
 
 ---
 
