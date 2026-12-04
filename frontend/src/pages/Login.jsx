@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { APP_NAME, COMPANY_NAME, LOGO_SRC } from "../brand.js";
 import { useAuth } from "../auth.jsx";
 import { Alert, Button, Field, inputClass } from "../ui.jsx";
 
@@ -31,10 +32,9 @@ export default function Login() {
     <div className="flex min-h-screen items-center justify-center px-4 py-12">
       <div className="w-full max-w-md">
         <div className="mb-6 text-center">
-          <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-xl bg-indigo-600 text-lg font-bold text-white" aria-hidden>
-            AR
-          </span>
-          <h1 className="text-xl font-semibold">AR & FX Sync</h1>
+          <img src={LOGO_SRC} alt="" className="mx-auto mb-3 h-16 w-16" />
+          <h1 className="text-xl font-semibold">{APP_NAME}</h1>
+          <p className="text-sm font-medium text-slate-600">{COMPANY_NAME}</p>
           <p className="mt-1 text-sm text-slate-500">Sign in to review receivables and reminders</p>
         </div>
 

@@ -1,4 +1,5 @@
 import { useAuth } from "./auth.jsx";
+import { APP_NAME, COMPANY_NAME, LOGO_SRC } from "./brand.js";
 import { useHashRoute } from "./hooks.js";
 import { humanize } from "./format.js";
 import { Loading } from "./ui.jsx";
@@ -37,15 +38,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <header className="border-b border-slate-200 bg-white">
+      {/* Sticky: the header and its tabs stay at the top while the page scrolls. */}
+      <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 shadow-sm backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <a href="#/dashboard" className="flex items-center gap-2.5">
-            <span className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-sm font-bold text-white" aria-hidden>
-              AR
-            </span>
+          <a href="#/dashboard" className="flex items-center gap-2.5" aria-label={`${APP_NAME} for ${COMPANY_NAME}: go to dashboard`}>
+            <img src={LOGO_SRC} alt="" className="h-18 w-18" />
             <span>
-              <span className="block text-sm font-semibold leading-tight">AR & FX Sync</span>
-              <span className="block text-xs leading-tight text-slate-500">Receivables · Foreign Exchange Locking · Human Review</span>
+              <span className="block text-2xl font-semibold leading-none">{APP_NAME}</span>
+              <span className="block text-xs leading-tight text-slate-500">{COMPANY_NAME}</span>
             </span>
           </a>
           <div className="flex items-center gap-3">

@@ -28,8 +28,8 @@ ROLE_CFO = "cfo"
 
 # username -> (display name, role). Passwords come from DEMO_USER_PASSWORD.
 DEMO_USERS = {
-    "account.manager": ("Alex Rivera (Account Manager)", ROLE_ACCOUNT_MANAGER),
-    "cfo": ("Jordan Lee (CFO / Controller)", ROLE_CFO),
+    "account.manager": ("Alex Rivera", ROLE_ACCOUNT_MANAGER),
+    "cfo": ("Jordan Lee", ROLE_CFO),
 }
 
 # scrypt cost. Stored inside each hash, so it can be raised later without breaking old hashes
@@ -62,10 +62,14 @@ def _token_hash(token: str) -> str:
 
 
 def ensure_demo_users(db: Session) -> int:
-    """Creates any missing demo users. Returns how many were added."""
+    """Creates any missing demo users and keeps existing demo users' display names current.
+    Returns how many were added. Passwords of existing users are never changed."""
     added = 0
     for username, (display_name, role) in DEMO_USERS.items():
-        if db.query(User.id).filter(User.username == username).first():
+        existing = db.query(User).filter(User.username == username).first()
+        if existing:
+            if existing.display_name != display_name:
+                existing.display_name = display_name
             continue
         db.add(User(
             username=username,
