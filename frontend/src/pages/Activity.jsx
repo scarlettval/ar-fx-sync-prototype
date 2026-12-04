@@ -50,7 +50,7 @@ export default function Activity() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Outbox & Audit</h1>
-          <p className="text-sm text-slate-500">What was approved for sending, and the append-only record of every change (NFR-02).</p>
+          <p className="text-sm text-slate-500">Invoice notifications approved for sending, and a permanent log of every change that can't be edited or deleted (NFR-02).</p>
         </div>
         <div className="flex items-center gap-3">
           <span className="text-xs text-slate-500" aria-live="polite">
@@ -62,7 +62,7 @@ export default function Activity() {
         </div>
       </div>
 
-      <Card title="Outbox" subtitle="Mock dispatch: approved notices are queued here and never emailed.">
+      <Card title="Outbox" subtitle="Approved notices wait here, ready to send. This prototype does not email customers; a connected email service would send from this queue.">
         {outbox.loading && !outbox.data ? (
           <Loading />
         ) : outbox.error ? (
