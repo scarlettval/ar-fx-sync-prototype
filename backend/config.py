@@ -21,9 +21,9 @@ DEFAULT_ENV_FILE = REPO_ROOT / ".env"
 
 def load_env_file(path: Optional[Path] = None) -> Optional[Path]:
     """Loads KEY=value pairs from `path` (default: <repo>/.env) without overriding variables
-    that are already set. Set AR_FX_SKIP_DOTENV=1 to skip (the test suite does this so a
+    that are already set. Set CRIBO_SKIP_DOTENV=1 to skip (the test suite does this so a
     developer's personal .env can't change test results). Returns the file loaded, if any."""
-    if os.getenv("AR_FX_SKIP_DOTENV", "").strip().lower() in {"1", "true", "yes"}:
+    if os.getenv("CRIBO_SKIP_DOTENV", "").strip().lower() in {"1", "true", "yes"}:
         return None
     env_path = Path(path or os.getenv("ENV_FILE") or DEFAULT_ENV_FILE)
     if not env_path.is_file():

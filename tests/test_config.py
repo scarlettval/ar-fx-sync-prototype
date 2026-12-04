@@ -16,7 +16,7 @@ def _write_env(tmp_path, text):
 
 
 def test_env_file_values_are_loaded(tmp_path, monkeypatch):
-    monkeypatch.delenv("AR_FX_SKIP_DOTENV")
+    monkeypatch.delenv("CRIBO_SKIP_DOTENV")
     _isolate(monkeypatch, "PO_CONFIDENCE_THRESHOLD", "CORS_ORIGINS")
     env_file = _write_env(tmp_path, "PO_CONFIDENCE_THRESHOLD=0.65\nCORS_ORIGINS=http://example.test\n")
 
@@ -27,7 +27,7 @@ def test_env_file_values_are_loaded(tmp_path, monkeypatch):
 
 
 def test_real_environment_variables_win_over_env_file(tmp_path, monkeypatch):
-    monkeypatch.delenv("AR_FX_SKIP_DOTENV")
+    monkeypatch.delenv("CRIBO_SKIP_DOTENV")
     monkeypatch.setenv("SESSION_HOURS", "2")
     env_file = _write_env(tmp_path, "SESSION_HOURS=99\n")
 
@@ -39,11 +39,11 @@ def test_skip_flag_and_missing_file_load_nothing(tmp_path, monkeypatch):
     _isolate(monkeypatch, "FX_PROVIDER")
     env_file = _write_env(tmp_path, "FX_PROVIDER=realtime\n")
 
-    # The test suite sets AR_FX_SKIP_DOTENV=1, so nothing is read.
+    # The test suite sets CRIBO_SKIP_DOTENV=1, so nothing is read.
     assert config.load_env_file(env_file) is None
     assert config.Settings().fx_provider == "mock"
 
-    monkeypatch.delenv("AR_FX_SKIP_DOTENV")
+    monkeypatch.delenv("CRIBO_SKIP_DOTENV")
     assert config.load_env_file(tmp_path / "missing.env") is None
 
 

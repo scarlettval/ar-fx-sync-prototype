@@ -1,4 +1,4 @@
-# Model & System Card: AR & FX Synchronization Engine
+# Model & System Card: Cribo
 
 **Status:** Working end-to-end prototype (FastAPI + React) with role-based sign-in and 102 passing automated tests.
 **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
@@ -9,7 +9,7 @@
 
 ## 1) What Is This System?
 
-- **Name:** AR & FX Synchronization Engine
+- **Name:** Cribo (AR & FX synchronization engine; demo company: the fictional Equipment Inc.)
 - **Purpose:** Synchronize Accounts Receivable (AR) aging stages, post-issue foreign-exchange (FX) rate locking, human-in-the-loop reminder review, and append-only audit logging, so that a distributor's cross-border invoices are followed up consistently, priced at a frozen rate, and never chased without a person's approval.
 - **Components:** FastAPI service layer (`main.py`, `schemas.py`), SQLAlchemy/SQLite persistence (`models.py`, `database.py`), domain services (`aging_service.py`, `fx_service.py`, `audit.py`), and four swappable adapters with offline defaults: `copilot.py` (draft text: Gemini, Claude or templates), `dispatch.py` (outbox), `po_extraction.py` (PO parsing) and the FX provider in `fx_service.py` (Frankfurter/ECB or fixed demo rates).
 

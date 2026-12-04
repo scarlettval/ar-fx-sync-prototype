@@ -79,7 +79,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="AR & FX Synchronization Engine",
+    title="Cribo API",
     version="0.1.0",
     lifespan=lifespan,
     description="Prototype backend for AR aging, FX post-issue rate locking, human-in-the-loop drafts, and audit logging.",

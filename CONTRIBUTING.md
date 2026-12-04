@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in the AR & FX Synchronization Engine. This started as a course prototype (CEN 5035), so the scope is deliberately small. Issues and pull requests are welcome, especially bug reports with steps to reproduce.
+Thanks for your interest in Cribo. This started as a course prototype (CEN 5035), so the scope is deliberately small. Issues and pull requests are welcome, especially bug reports with steps to reproduce.
 
 ## Getting set up
 

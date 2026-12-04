@@ -1,6 +1,8 @@
-# AR & FX Synchronization Engine
+<p align="center"><img src="frontend/public/cribo-logo.png" alt="Cribo logo" width="96"></p>
 
-A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-exchange (FX) synchronization engine** for a regional industrial-supply distributor. It tracks invoice aging across six reminder stages, freezes the exchange rate when an invoice is issued, drafts reminder notices with an LLM (Gemini or Claude) or offline templates, and **never contacts a customer until a named person approves the notice**. Every state change is written to an append-only, SHA-256-hashed audit log.
+# Cribo
+
+**Cribo** is a bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-exchange (FX) synchronization engine** for a regional industrial-supply distributor (the demo company is the fictional *Equipment Inc.*). It tracks invoice aging across six reminder stages, freezes the exchange rate when an invoice is issued, drafts reminder notices with an LLM (Gemini or Claude) or offline templates, and **never contacts a customer until a named person approves the notice**. Every state change is written to an append-only, SHA-256-hashed audit log.
 
 - **Course:** CEN 5035 Software Engineering — Final Project
 - **Author:** Scarlett Valencia Pulido
