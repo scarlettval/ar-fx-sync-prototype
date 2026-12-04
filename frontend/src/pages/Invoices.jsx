@@ -505,18 +505,24 @@ function InvoiceDetail({ invoice, onChanged }) {
 
         {isAccountManager && !archived && owed && invoice.status !== "draft" && (
           <form
-            className="flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
               run("pay", () => api(`/invoices/${invoice.id}/pay`, { method: "POST", body: { amount: Number(payment) } }),
                 (u) => `Payment recorded. Balance now ${money(u.balance_due, u.base_currency)}.`);
             }}
           >
-            <label htmlFor="payment" className="sr-only">Payment amount</label>
-            <input id="payment" type="number" min="0.01" step="0.01" max={balance} placeholder="Payment amount" className={inputClass} value={payment} onChange={(e) => setPayment(e.target.value)} required />
-            <Button type="submit" variant="success" busy={busy === "pay"}>
-              Record
-            </Button>
+            <label htmlFor="payment" className="mb-1 block text-sm font-medium text-slate-700">
+              Add new payment amount:
+            </label>
+            <div className="flex gap-2">
+              <input id="payment" type="number" min="0.01" step="0.01" max={balance} placeholder="0.00" aria-describedby="payment-hint" className={inputClass} value={payment} onChange={(e) => setPayment(e.target.value)} required />
+              <Button type="submit" variant="success" busy={busy === "pay"}>
+                Record
+              </Button>
+            </div>
+            <p id="payment-hint" className="mt-1 text-xs text-slate-500">
+              In {invoice.base_currency}, with two decimals (e.g. 125.50). Up to {money(balance, invoice.base_currency)}.
+            </p>
           </form>
         )}
 

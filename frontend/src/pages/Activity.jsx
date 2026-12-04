@@ -1,8 +1,10 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { api } from "../api.js";
 import { useResource } from "../hooks.js";
 import { dateTime, humanize } from "../format.js";
 import { Badge, Button, Card, Empty, ErrorState, Loading } from "../ui.jsx";
+
+const MIN_SPIN_MS = 600;
 
 const ACTION_TONE = {
   USER_LOGIN: "slate",
@@ -21,6 +23,27 @@ export default function Activity() {
   const audit = useResource(() => api("/audit-logs", { query: { limit: 200 } }));
   const [open, setOpen] = useState(null);
   const [openMessage, setOpenMessage] = useState(null);
+  // Refresh feedback: the spinner shows for at least MIN_SPIN_MS so a fast local
+  // reload is still visible, then a timestamp confirms when it finished.
+  const [refreshStartedAt, setRefreshStartedAt] = useState(null);
+  const [lastRefreshed, setLastRefreshed] = useState(null);
+  const refreshing = refreshStartedAt !== null;
+
+  function refresh() {
+    setRefreshStartedAt(Date.now());
+    outbox.reload();
+    audit.reload();
+  }
+
+  useEffect(() => {
+    if (!refreshing || outbox.loading || audit.loading) return undefined;
+    const wait = Math.max(0, MIN_SPIN_MS - (Date.now() - refreshStartedAt));
+    const timer = setTimeout(() => {
+      setRefreshStartedAt(null);
+      setLastRefreshed(new Date());
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [refreshing, refreshStartedAt, outbox.loading, audit.loading]);
 
   return (
     <div className="space-y-6">
@@ -29,9 +52,14 @@ export default function Activity() {
           <h1 className="text-xl font-semibold">Outbox & Audit</h1>
           <p className="text-sm text-slate-500">What was approved for sending, and the append-only record of every change (NFR-02).</p>
         </div>
-        <Button variant="secondary" onClick={() => { outbox.reload(); audit.reload(); }}>
-          Refresh
-        </Button>
+        <div className="flex items-center gap-3">
+          <span className="text-xs text-slate-500" aria-live="polite">
+            {refreshing ? "Refreshing…" : lastRefreshed ? `✓ Updated at ${lastRefreshed.toLocaleTimeString()}` : ""}
+          </span>
+          <Button variant="secondary" busy={refreshing} onClick={refresh}>
+            {refreshing ? "Refreshing" : "Refresh"}
+          </Button>
+        </div>
       </div>
 
       <Card title="Outbox" subtitle="Mock dispatch: approved notices are queued here and never emailed.">

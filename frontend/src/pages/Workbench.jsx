@@ -28,7 +28,7 @@ export default function Workbench() {
       <div>
         <h1 className="text-xl font-semibold">Review Workbench</h1>
         <p className="text-sm text-slate-500">
-          Reminder drafts are inert until an Account Manager approves them. Nothing reaches a customer without a click here (NFR-01).
+          Reminder drafts stay on hold until an Account Manager approves them. Nothing reaches a customer without a click here (NFR-01).
         </p>
       </div>
 
@@ -63,7 +63,7 @@ export default function Workbench() {
             <ErrorState error={drafts.error} onRetry={drafts.reload} />
           ) : !drafts.data.length ? (
             <Empty>
-              {tab === "pending_review" ? "No drafts waiting. Run aging from Demo Controls to generate some." : "None yet."}
+              {tab === "pending_review" ? "No drafts waiting. Run aging from Demo Controls to generate some." : "No drafts available."}
             </Empty>
           ) : (
             <ul className="-mx-5 -my-5 divide-y divide-slate-100">

@@ -23,6 +23,7 @@ export default function Dashboard() {
       <div>
         <h1 className="text-xl font-semibold">Dashboard</h1>
         <p className="text-sm text-slate-500">Liquidity and FX position for open receivables.</p>
+        <p className="mt-1 text-sm text-indigo-700">Click a card marked with → for more details.</p>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
