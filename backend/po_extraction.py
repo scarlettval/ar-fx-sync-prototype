@@ -100,4 +100,4 @@ class MockPoExtractionAdapter:
 def build_po_extractor(provider: str) -> PoExtractionAdapter:
     if provider == "mock":
         return MockPoExtractionAdapter()
-    raise ValueError(f"Unsupported PO_EXTRACTION_PROVIDER '{provider}'. Only 'mock' is implemented.")
+    raise ValueError("Unsupported PO_EXTRACTION_PROVIDER value (not shown, in case a key was pasted there). Only 'mock' is implemented.")

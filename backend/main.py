@@ -660,9 +660,9 @@ def list_audit_logs(limit: int = Query(default=100, ge=1, le=500), db: Session =
 demo_router = APIRouter(prefix="/api/v1/demo", tags=["demo"], dependencies=[Depends(get_current_user)])
 
 
-def _mock_only(component, name: str):
-    if not hasattr(component, "fail"):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{name} is not the mock adapter.")
+def _mock_only(component, name: str, attribute: str = "fail"):
+    if not hasattr(component, attribute):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{name} does not support this demo control.")
     return component
 
 
@@ -680,7 +680,7 @@ def demo_fx_outage(payload: DemoFxOutageRequest):
 @demo_router.post("/fx-rate")
 def demo_set_fx_rate(payload: DemoFxRateRequest):
     """Move a mock market rate to show that issued invoices keep their locked rate."""
-    provider = _mock_only(fx_service.provider, "FX provider")
+    provider = _mock_only(fx_service.provider, "FX provider (only the mock rates can be moved)", "set_rate")
     provider.set_rate(payload.base_currency, payload.quote_currency, payload.rate)
     fx_service.force_stale(payload.base_currency, payload.quote_currency)
     return {"base_currency": payload.base_currency.upper(), "quote_currency": payload.quote_currency.upper(), "rate": payload.rate}

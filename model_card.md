@@ -1,6 +1,6 @@
 # Model & System Card: AR & FX Synchronization Engine
 
-**Status:** Working end-to-end prototype (FastAPI + React) with role-based sign-in and 74 passing automated tests.
+**Status:** Working end-to-end prototype (FastAPI + React) with role-based sign-in and 102 passing automated tests.
 **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 **Demo / Run Path:** Local FastAPI + SQLite + React. From `backend/`, run `python seed_demo.py --reset`, then `python -m uvicorn main:app --reload`. From `frontend/`, run `npm install` then `npm run dev`, and open <http://localhost:5173>. Full setup and demo users are in the [README](README.md#getting-started).
 **Last updated:** 2026-12-01
@@ -11,7 +11,7 @@
 
 - **Name:** AR & FX Synchronization Engine
 - **Purpose:** Synchronize Accounts Receivable (AR) aging stages, post-issue foreign-exchange (FX) rate locking, human-in-the-loop reminder review, and append-only audit logging, so that a distributor's cross-border invoices are followed up consistently, priced at a frozen rate, and never chased without a person's approval.
-- **Components:** FastAPI service layer (`main.py`, `schemas.py`), SQLAlchemy/SQLite persistence (`models.py`, `database.py`), domain services (`aging_service.py`, `fx_service.py`, `audit.py`), and four swappable adapters with deterministic mock defaults: `copilot.py` (draft text), `dispatch.py` (outbox), `po_extraction.py` (PO parsing) and the FX provider in `fx_service.py`.
+- **Components:** FastAPI service layer (`main.py`, `schemas.py`), SQLAlchemy/SQLite persistence (`models.py`, `database.py`), domain services (`aging_service.py`, `fx_service.py`, `audit.py`), and four swappable adapters with offline defaults: `copilot.py` (draft text: Gemini, Claude or templates), `dispatch.py` (outbox), `po_extraction.py` (PO parsing) and the FX provider in `fx_service.py` (Frankfurter/ECB or fixed demo rates).
 
 ### Problem Reality & Intended Stakeholders
 
@@ -38,7 +38,7 @@
 | --- | --- | --- |
 | Platform | Add-on to the client's on-premises Laravel ERP, MySQL, Redis | FastAPI + SQLite + in-memory cache, so a reviewer can run it in minutes with no infrastructure. Domain model and API contracts preserved. |
 | Scheduling | Hourly cron | On-demand `POST /aging/run` with an `as_of_date` for reproducible demos |
-| Draft copilot | Local or cloud LLM, tone-adjusted by payment history | Deterministic template adapter behind the `DraftCopilotService` interface; an LLM can replace it without other changes |
+| Draft copilot | Local or cloud LLM, tone-adjusted by payment history | An LLM (`GeminiDraftCopilotService` or `ClaudeDraftCopilotService`) writes the subject and opening in the stage's tone; code fills in every figure. Template adapter is the offline default |
 | PO extraction | OCR / LLM over PDF attachments | Regex over plain-text POs behind `PoExtractionAdapter`, with a confidence gate |
 | Dispatch | SMTP after approval | Mock outbox table; nothing is sent |
 | Security | SSO, RBAC, AES-256 at rest, TLS 1.3 | Demo sign-in with two roles (Account Manager, CFO), scrypt-hashed passwords and expiring tokens; actor taken from the session. No SSO, encryption at rest or TLS (see §6). |
@@ -57,7 +57,7 @@
 - **Analyze:**
   - **FX:** `FxService` caches each currency pair for 60 minutes. On issue, `lock_rate_on_issue` freezes the rate and the foreign total. `calculate_unrealized_variance` converts the outstanding foreign amount back at today's rate to report gain or loss, without changing the invoice. If the provider fails, the last cached rate is returned and flagged stale. With no cached rate, the API returns `503`.
   - **Aging:** `aging_service.py` evaluates issued, unpaid, non-archived invoices against exact day offsets: due in 7 days → `-7d`, due today → `due`, 1/7/14/30 days overdue → `+1d`, `+7d`, `+14d`, `+30d`. "Today" is the local business day unless `as_of_date` is given.
-  - **AI / LLM assistance:** None at runtime. The copilot slot is filled by a deterministic template adapter, and the PO extractor by a regex adapter. Both are interfaces designed so an LLM-backed adapter can be swapped in while its output stays inert until a person approves it. GenAI was used during development (see §7).
+  - **AI / LLM assistance at runtime:** With `COPILOT_PROVIDER=gemini` (default model `gemini-3.5-flash-lite`) or `claude` (default `claude-opus-5-5`, low effort), the model returns schema-constrained JSON and writes each draft's subject line and opening paragraph. The request carries only the stage, the tone and the customer ID; invoice number, PO, due date and balance are added by code afterwards. A refusal, error, cut-off or malformed answer raises `CopilotUnavailableError`, which the aging run logs and retries. Every draft is inert (`pending_review`) until a person approves it. The template adapter remains the offline default and is what the test suite uses. GenAI was also used during development (see §7).
 - **Act:**
   - For each eligible invoice, the aging engine asks the copilot for a draft, then saves the draft and the stage claim inside a per-invoice savepoint. If the copilot fails, the invoice is skipped, the failure is logged, and the stage stays unclaimed so the next run retries it.
   - Approval is the only path to the outbox. It checks, in order: the draft is still pending, the invoice is not archived, it is not paid, and it has not changed since the draft was created. The last check can be overridden with a real reason; the paid check cannot.
@@ -65,7 +65,7 @@
 - **Test & reflect:**
   - Development started with manual Swagger checks on `INV-1001` (USD→CAD, $1,000.00, due 2026-12-08). Those runs appeared to work: `-7d` draft created, second approval returned `409`.
   - Automated tests later showed the first approval only succeeded because Swagger's default `"override_reason": "string"` bypassed the stale check. Every new draft was in fact stale.
-  - That defect and seven others (listed in §5) were fixed. The suite now has **74 passing tests** across seven test files grouped by requirement.
+  - That defect and seven others (listed in §5) were fixed. The suite now has **102 passing tests** grouped by requirement, including 28 for the Gemini, Claude and Frankfurter adapters (run offline with fake clients).
 
 ---
 
@@ -110,7 +110,7 @@
   - Monthly owed and FX-exposure metrics.
   - Audit rows with SHA-256 hashes.
 - **Validation summary:**
-  - `pytest` → **74 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
+  - `pytest` → **102 passed**. See the [README test table](README.md#running-tests) for the requirement mapping.
   - Seed script + aging run on today's date → exactly 6 drafts, one per stage. Paid, archived, unissued and between-stage invoices are skipped.
   - `ar_engine.db` and `.env` are git-ignored.
 
@@ -173,7 +173,7 @@
 
 | Evidence | Result |
 | --- | --- |
-| Automated tests (`pytest`) | 74 passed. Each requirement has normal and failure cases (see README test table). |
+| Automated tests (`pytest`) | 102 passed. Each requirement has normal and failure cases (see README test table). |
 | Concurrency | Simulated race: a parallel claim between check and insert rolls back only the affected invoice |
 | Seed + aging smoke test | 10 seeded invoices → 7 evaluated → 6 drafts, one per stage |
 | Browser walkthrough | Sign-in → dashboard (owed $2,510.50, matching seed data) → aging run (6 drafts, rerun 0 new / 6 skipped) → edit and approve (outbox #1) → partial payment → stale-draft override prompt → CFO archives a paid invoice, has no approve controls |
@@ -202,7 +202,8 @@
   - **FR-05:** 7-year retention isn't enforced, and a mistaken draft invoice can't be voided.
   - **FR-03 / NFR-06:** no PDF rendering.
   - **NFR-03:** latency not load-tested.
-- **Mock adapters.** FX rates are fixed demo values. Copilot text is templated. PO parsing is plain-text regex. Nothing is emailed.
+- **Live providers are opt-in.** LLM drafts and Frankfurter rates are switched on in `.env`; the defaults are templates and fixed demo rates. Frankfurter rates are daily ECB reference rates. PO parsing is plain-text only. Nothing is emailed.
+- **LLM wording risk.** The model may phrase a reminder too softly or too firmly for a given customer. The stage fixes the tone, the prompt forbids threats, fees and invented facts, and a person reviews every draft, but wording quality has only been checked by hand, not with a formal evaluation set.
 - **Fairness and harm:** The fixed stage schedule escalates tone purely on days overdue. A long-standing customer one day late gets the same `+1d` message as a habitual late payer, and the `+30d` "final escalation" text could harm relationships or reach a customer with a legitimate dispute. These are reasons the design keeps a person responsible for every message and logs edits and overrides. A future LLM copilot that adjusts tone from payment history could add bias (for example, harsher tone toward smaller or foreign customers). It would need evaluation across customer segments before use.
 - **Privacy:** Only synthetic demo data is in the repository. Real customer names, contacts and banking details must never be committed; `.env` and `*.db` files are git-ignored.
 

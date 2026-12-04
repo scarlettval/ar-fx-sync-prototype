@@ -6,14 +6,20 @@
 * `lock_rate_on_issue` freezes exchange_rate_locked / total_foreign permanently.
 * `calculate_unrealized_variance` compares the locked rate to today's rate for
   internal gain/loss reporting only; it never changes the invoice.
+
+Providers: MockFxProvider (default, fixed rates you can move from Demo Controls) or
+FrankfurterFxProvider (FX_PROVIDER=frankfurter): free European Central Bank reference
+rates, no API key, published once per working day.
 """
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Optional, Protocol, Tuple
 
+import httpx
 from sqlalchemy.orm import Session
 
 from audit import record_audit_event
+from config import settings
 from models import Invoice
 
 CACHE_TTL_MINUTES = 60
@@ -63,6 +69,49 @@ class MockFxProvider:
         if (b, q) not in self._rates:
             raise UnsupportedPairError(f"Unsupported FX pair: {b} -> {q}")
         return self._rates[(b, q)]
+
+
+class FrankfurterFxProvider:
+    """ECB reference rates from the Frankfurter API (https://frankfurter.dev). Read-only, no key."""
+
+    DEFAULT_URL = "https://api.frankfurter.dev/v1/latest"
+
+    def __init__(self, url: str = DEFAULT_URL, timeout: float = 5.0, client: Optional[httpx.Client] = None) -> None:
+        self.url = url
+        self.client = client or httpx.Client(timeout=timeout)
+        # Demo hook to simulate an outage without touching the network (NFR-05).
+        self.fail = False
+
+    def get_spot_rate(self, base_currency: str, quote_currency: str) -> float:
+        if self.fail:
+            raise FxProviderError("FX provider outage simulated.")
+        b = base_currency.upper()
+        q = quote_currency.upper()
+        if b == q:
+            return 1.0
+        try:
+            response = self.client.get(self.url, params={"base": b, "symbols": q})
+        except httpx.HTTPError as exc:
+            raise FxProviderError(f"Frankfurter unreachable: {exc}") from exc
+        if response.status_code in (404, 422):
+            raise UnsupportedPairError(f"Unsupported FX pair: {b} -> {q}")
+        if response.status_code != 200:
+            raise FxProviderError(f"Frankfurter returned HTTP {response.status_code}")
+        try:
+            rate = float(response.json()["rates"][q])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise UnsupportedPairError(f"Unsupported FX pair: {b} -> {q}") from exc
+        if rate <= 0:
+            raise FxProviderError(f"Frankfurter returned a non-positive rate for {b} -> {q}")
+        return rate
+
+
+def build_fx_provider(provider: str) -> FxProvider:
+    if provider == "mock":
+        return MockFxProvider()
+    if provider == "frankfurter":
+        return FrankfurterFxProvider()
+    raise ValueError("Unsupported FX_PROVIDER value (not shown, in case a key was pasted there). Use 'mock' or 'frankfurter'.")
 
 
 @dataclass(frozen=True)
@@ -200,4 +249,4 @@ class FxService:
         )
 
 
-fx_service = FxService()
+fx_service = FxService(build_fx_provider(settings.fx_provider))

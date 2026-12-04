@@ -39,4 +39,4 @@ class MockOutboxGateway:
 def build_dispatch_gateway(provider: str) -> DispatchGateway:
     if provider == "mock":
         return MockOutboxGateway()
-    raise ValueError(f"Unsupported DISPATCH_PROVIDER '{provider}'. Only 'mock' is implemented.")
+    raise ValueError("Unsupported DISPATCH_PROVIDER value (not shown, in case a key was pasted there). Only 'mock' is implemented.")

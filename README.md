@@ -1,12 +1,12 @@
 # AR & FX Synchronization Engine
 
-A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-exchange (FX) synchronization engine** for a regional industrial-supply distributor. It tracks invoice aging across six reminder stages, freezes the exchange rate when an invoice is issued, drafts reminder notices with a pluggable "copilot", and **never contacts a customer until a named person approves the notice**. Every state change is written to an append-only, SHA-256-hashed audit log.
+A bounded prototype of an **Accounts Receivable (AR) lifecycle and foreign-exchange (FX) synchronization engine** for a regional industrial-supply distributor. It tracks invoice aging across six reminder stages, freezes the exchange rate when an invoice is issued, drafts reminder notices with an LLM (Gemini or Claude) or offline templates, and **never contacts a customer until a named person approves the notice**. Every state change is written to an append-only, SHA-256-hashed audit log.
 
 - **Course:** CEN 5035 Software Engineering — Final Project
 - **Author:** Scarlett Valencia Pulido
 - **Repository:** <https://github.com/scarlettval/ar-fx-sync-prototype>
 - **Stack:** Python (FastAPI) + SQLite + React (Vite + Tailwind CSS)
-- **Status:** Working end-to-end prototype: FastAPI backend with role-based sign-in, React frontend, and 74 automated tests.
+- **Status:** Working end-to-end prototype: FastAPI backend with role-based sign-in, React frontend, and 102 automated tests.
 
 ---
 
@@ -60,7 +60,7 @@ The client sells heavy machinery, tools and energy equipment to contractors, inc
 | **FR-03** PO traceability            | A PO number is mandatory (API validation plus a database `CHECK`). It appears in every draft subject and body.                                                                                                                                       | `schemas.py`, `models.py`           |
 | **FR-04** Dashboard metric | `GET /metrics/monthly-owed` sums `balance_due` of open, issued invoices **due in the current calendar month** (or the month of `as_of`). `GET /metrics/monthly-owed/invoices` is the drill-down list behind the number. | `main.py` |
 | **FR-05** Soft delete | `DELETE` archives only **fully paid** invoices (balance 0); anything still owed returns 409. Archiving sets `archived_at`, keeps the row, hides it from active queries and audits the actor. | `main.py` |
-| **FR-06** Extraction & draft copilot | PO text is parsed into _suggested_ fields with a confidence score. The copilot writes stage- and tone-specific drafts. Both are swappable adapters with deterministic mocks.                                                                         | `po_extraction.py`, `copilot.py`    |
+| **FR-06** Extraction & draft copilot | PO text is parsed into _suggested_ fields with a confidence score. The copilot writes stage- and tone-specific drafts with Gemini or Claude (`COPILOT_PROVIDER=gemini` / `claude`) or offline templates. Both sit behind swappable adapters.                                                                         | `po_extraction.py`, `copilot.py`    |
 | **NFR-01** Human authority           | Drafts are inert (`pending_review`). Only a **signed-in Account Manager** can approve, and approval is the only path to the outbox. It is blocked (409) if the invoice is paid, archived or changed since the draft, unless a real override reason is given. | `main.py`, `auth.py`, `dispatch.py` |
 | **NFR-02** Provenance                | Every create, issue, payment, draft, approval, rejection and archive writes an audit row with old value, new value, actor and a SHA-256 hash. PO documents are hashed, and the hash can be linked to the invoice.                                    | `audit.py`                          |
 | **NFR-04** Access control (partial)  | Sign-in with scrypt-hashed passwords and expiring bearer tokens (only their SHA-256 is stored). Role checks: Account Manager creates, issues, ages and approves; CFO archives. The audit actor always comes from the session, never the request. | `auth.py` |
@@ -77,10 +77,10 @@ flowchart LR
     API --> AGING["Aging engine<br/>6 stages + dedup"]
     API --> FX["FX service<br/>60m cache, lock on issue"]
     API --> GUARD["Approval guardrails<br/>paid / stale / archived -> 409"]
-    AGING --> COPILOT["DraftCopilotService<br/>(mock)"]
+    AGING --> COPILOT["DraftCopilotService<br/>(Gemini, Claude or templates)"]
     GUARD --> OUTBOX["DispatchGateway<br/>(mock outbox)"]
-    API --> PO["PoExtractionAdapter<br/>(mock)"]
-    FX --> FXP["FxProvider<br/>(mock)"]
+    API --> PO["PoExtractionAdapter<br/>(plain-text parser)"]
+    FX --> FXP["FxProvider<br/>(Frankfurter/ECB or fixed demo rates)"]
     AGING & FX & GUARD & OUTBOX & AUTH --> DB[("SQLite<br/>invoices, drafts, stage claims,<br/>outbox, users, sessions, audit_logs")]
 ```
 
@@ -89,7 +89,8 @@ Detailed design diagrams are in [`diagrams/architecture.mmd`](diagrams/architect
 **Key design decisions**
 
 - **Deterministic rules decide; the AI only drafts.** Stage timing, rate locking and the approval guards are plain code with tests. The copilot can only propose text that a person must approve.
-- **Adapters with mock defaults.** The FX provider, copilot, dispatch and PO extraction each sit behind an interface, so the prototype runs offline with no API keys and gives repeatable demo results. Real providers plug in through environment variables.
+- **Adapters with offline defaults.** The FX provider, copilot, dispatch and PO extraction each sit behind an interface. Out of the box they run offline with no API keys and give repeatable results (that is what the tests use). Set `COPILOT_PROVIDER=gemini` (or `claude`) for AI-written drafts and `FX_PROVIDER=frankfurter` for live European Central Bank rates.
+- **The AI never handles the numbers.** The model writes only the subject line and opening paragraph, in the tone the stage table sets. Invoice number, PO, due date and balance are filled in by code from the database, so the model cannot misstate an amount. Refusals, errors and malformed answers count as a copilot outage (NFR-05).
 - **Duplicate prevention in the database.** The `UNIQUE(invoice_id, aging_stage)` constraint is the final guard against duplicates, backed by a per-invoice lock and a savepoint per invoice.
 - **Identity from the session, not the request.** Every write takes its actor from the signed-in user, so the audit log records verified people. Sign-in is deliberately small and isolated in `auth.py`, so a real deployment can swap in the client's SSO without changing the role checks.
 - **Planned vs. implemented stack.** Assignment 2 targeted the client's on-premises Laravel ERP. The prototype uses FastAPI + SQLite + React so a reviewer can clone and run it in minutes without PHP, Composer, MySQL or Redis. Pydantic enforces the request contracts from the design report, and an in-memory cache stands in for Redis. The domain model, guardrails and API contracts carry over unchanged.
@@ -108,14 +109,14 @@ ar-fx-sync-prototype/
 │   ├── config.py          # Environment-driven settings
 │   ├── aging_service.py   # FR-01 stage engine and deduplication
 │   ├── fx_service.py      # FR-02 cache, rate lock, variance; NFR-05 fallback
-│   ├── copilot.py         # DraftCopilotService + mock
+│   ├── copilot.py         # DraftCopilotService: Gemini / Claude adapters + offline templates
 │   ├── dispatch.py        # DispatchGateway + mock outbox
-│   ├── po_extraction.py   # PoExtractionAdapter + mock
+│   ├── po_extraction.py   # PoExtractionAdapter: plain-text PO parser
 │   ├── audit.py           # SHA-256 audit writer
 │   ├── auth.py            # Sign-in, sessions, role checks
 │   ├── seed_demo.py       # Demo data covering every stage and exception
 │   └── requirements.txt
-├── tests/                 # 74 pytest tests, grouped by requirement
+├── tests/                 # 102 pytest tests, grouped by requirement
 ├── frontend/
 │   └── src/
 │       ├── pages/         # Dashboard, Invoices, Review Workbench, Outbox & Audit, Demo Controls, Login
@@ -221,7 +222,11 @@ The backend loads `.env` from the repository root at startup. Variables already 
 | Variable                                                                            | Default                                       | Purpose                                                                      |
 | ----------------------------------------------------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------- |
 | `DATABASE_URL`                                                                      | `sqlite:///./ar_engine.db`                    | Database location (relative to where uvicorn is started)                     |
-| `FX_PROVIDER` / `COPILOT_PROVIDER` / `DISPATCH_PROVIDER` / `PO_EXTRACTION_PROVIDER` | `mock`                                        | Adapter selection. Only `mock` is implemented.                               |
+| `COPILOT_PROVIDER` | `mock` | `mock` (offline templates), `gemini` (needs `GEMINI_API_KEY`) or `claude` (needs `ANTHROPIC_API_KEY`). |
+| `COPILOT_MODEL` | `gemini-3.5-flash-lite` / `claude-opus-5-5` | Model for the chosen provider. |
+| `GEMINI_API_KEY` / `ANTHROPIC_API_KEY` | _(unset)_ | API key for the chosen provider. Keep it in `.env` only; never commit it. |
+| `FX_PROVIDER` | `mock` | `mock` (fixed demo rates you can move) or `frankfurter` (live ECB reference rates, no key). |
+| `DISPATCH_PROVIDER` / `PO_EXTRACTION_PROVIDER` | `mock` | Outbox that never emails / plain-text PO parser. |
 | `PO_CONFIDENCE_THRESHOLD`                                                           | `0.8`                                         | Extractions below this are flagged `needs_review`                            |
 | `CORS_ORIGINS`                                                                      | `http://localhost:5173,http://127.0.0.1:5173` | Browser origins allowed to call the API                                      |
 | `ENABLE_DEMO_ENDPOINTS`                                                             | `true`                                        | Turns on `/api/v1/demo/*` (outage simulation). Turn off outside local demos. |
@@ -309,9 +314,10 @@ Each test runs against a fresh in-memory SQLite database, so tests never touch `
 | `test_records_and_audit.py` | FR-04 / FR-05 / NFR-02: month-filtered owed total and drill-down, archive only when paid, audit coverage and hash integrity, read-only audit API, seed script |
 | `test_auth.py` | NFR-01 / NFR-04: every route requires sign-in, login/logout, bad and expired tokens, hashed storage, actor taken from the session, role separation |
 | `test_config.py` | `.env` loading, precedence over the file, and that `.env.example` documents every setting |
+| `test_real_adapters.py` | FR-06 / FR-02 / NFR-05: Gemini and Claude drafts (facts filled by code, schema and effort sent, refusal/error/malformed handling, outage retry) and Frankfurter rates (parsing, unknown currency, outage, stale fallback), all offline with fake clients |
 | `test_invoices_and_fx.py`, `test_aging_and_workbench.py` | Original smoke tests                                                                                                                    |
 
-Current result: **74 passed**.
+Current result: **102 passed** (no test calls the network: Gemini, Claude and Frankfurter get fake clients).
 
 ---
 
@@ -382,7 +388,9 @@ Further evidence, false-positive/negative analysis and remaining risks are in [`
 
 - **Demo-grade sign-in (NFR-04 partial).** Two seeded users with a shared demo password; no sign-up, password reset, MFA or login rate limiting. Data is not encrypted at rest and there is no TLS in local runs. A production version would use the client's SSO and HTTPS behind the same role checks.
 - **No scheduler (FR-01).** The report specifies an hourly cron; the prototype runs aging when triggered (`POST /aging/run`), which also makes any date reproducible for demos.
-- **All adapters are mocks.** The FX rates are fixed demo values, the copilot uses templates rather than an LLM, PO extraction is regex over plain text (no PDF/OCR), and the outbox never sends email.
+- **Live providers are opt-in.** By default rates are fixed demo values and drafts come from templates; the LLM copilot and Frankfurter are switched on in `.env`. Frankfurter publishes ECB reference rates once per working day, not intraday quotes, and the moving-rate demo control only works with the fixed demo rates.
+- **LLM drafts need a network round trip.** An aging run drafts invoices one after another, so a large run is slow; failures are logged and retried on the next run. Only stage, tone and customer ID are sent to the API, never amounts or names.
+- **PO extraction reads plain text only** (no PDF/OCR), and **the outbox never sends email**; both are deliberate for the prototype.
 - **FR-04** follows the report's SQL, so invoices overdue from *earlier* months are not in the monthly total; they show in the aging queue and FX exposure instead. Drafts (never issued) are excluded, a small tightening of the report's query.
 - **FR-05** retention (7 years) is not enforced, and there is no way to void a mistaken *draft* invoice, since archiving requires a zero balance.
 - **FR-03** PDF rendering of the PO is not implemented. **NFR-06** is partly covered (labelled controls, visible keyboard focus, print styles) but has not been audited against WCAG 2.1 AA.
@@ -399,7 +407,7 @@ Further evidence, false-positive/negative analysis and remaining risks are in [`
 
 ## Use of AI Assistance
 
-Generative AI (Claude Code) was used as a development assistant: proposing the action plan, adapters, tests and documentation, and diagnosing defects. Every change was reviewed, run against the test suite and exercised in Swagger or the browser before being committed. Notable AI-assisted outputs that were revised or rejected, and how they were validated, are recorded in [`model_card.md`](model_card.md#7-ai-assistance-log). The running system uses **no** generative model at runtime; the copilot is a deterministic template adapter.
+Generative AI (Claude Code) was used as a development assistant: proposing the action plan, adapters, tests and documentation, and diagnosing defects. Every change was reviewed, run against the test suite and exercised in Swagger or the browser before being committed. Notable AI-assisted outputs that were revised or rejected, and how they were validated, are recorded in [`model_card.md`](model_card.md#7-ai-assistance-log). At runtime, Gemini or Claude drafts reminder text when `COPILOT_PROVIDER` is `gemini` or `claude`; every draft stays `pending_review` until a person approves it.
 
 ---
 
