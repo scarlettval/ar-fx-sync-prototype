@@ -100,7 +100,7 @@ function FxRateMover() {
     setMessage(null);
     try {
       await api("/demo/fx-rate", { method: "POST", body: { base_currency: "USD", quote_currency: pair, rate: Number(value) } });
-      setMessage({ tone: "emerald", text: `Market moved: USD→${pair} is now ${value}. Issued invoices keep their locked rate. Check FX exposure on the Dashboard.` });
+      setMessage({ tone: "emerald", text: `Market moved: USD→${pair} is now ${value}. Issued invoices keep their locked rate. Check FX Exposure on the Dashboard.` });
     } catch (err) {
       setMessage({ tone: "rose", text: err.message });
     } finally {

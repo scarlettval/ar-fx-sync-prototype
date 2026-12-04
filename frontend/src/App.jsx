@@ -45,7 +45,7 @@ export default function App() {
             </span>
             <span>
               <span className="block text-sm font-semibold leading-tight">AR & FX Sync</span>
-              <span className="block text-xs leading-tight text-slate-500">Receivables · FX locking · Human review</span>
+              <span className="block text-xs leading-tight text-slate-500">Receivables · Foreign Exchange Locking · Human Review</span>
             </span>
           </a>
           <div className="flex items-center gap-3">

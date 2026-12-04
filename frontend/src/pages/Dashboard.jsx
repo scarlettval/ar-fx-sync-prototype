@@ -22,7 +22,7 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-semibold">Dashboard</h1>
-        <p className="text-sm text-slate-500">Liquidity and FX position for open receivables.</p>
+        <p className="text-sm text-slate-500">Liquidity and Foreign Exchange (FX) status for open receivables.</p>
         <p className="mt-1 text-sm text-indigo-700">Click a card marked with → for more details.</p>
       </div>
 
@@ -55,7 +55,7 @@ export default function Dashboard() {
         />
       </div>
 
-      <Card title="FX exposure" subtitle="Locked rate vs. today's rate on outstanding balances. Customers still owe the locked amount.">
+      <Card title="FX Exposure" subtitle="Locked rate vs. today's rate on outstanding balances. Customers still owe the locked amount.">
         <Table
           rowKey="invoice_id"
           rows={exposure.invoices}

@@ -34,15 +34,15 @@
   - soft deletion
 - **Planned vs. implemented scope:**
 
-| Area | Planned (Assignments 1–2) | Implemented |
-| --- | --- | --- |
-| Platform | Add-on to the client's on-premises Laravel ERP, MySQL, Redis | FastAPI + SQLite + in-memory cache, so a reviewer can run it in minutes with no infrastructure. Domain model and API contracts preserved. |
-| Scheduling | Hourly cron | On-demand `POST /aging/run` with an `as_of_date` for reproducible demos |
-| Draft copilot | Local or cloud LLM, tone-adjusted by payment history | An LLM (`GeminiDraftCopilotService` or `ClaudeDraftCopilotService`) writes the subject and opening in the stage's tone; code fills in every figure. Template adapter is the offline default |
-| PO extraction | OCR / LLM over PDF attachments | Regex over plain-text POs behind `PoExtractionAdapter`, with a confidence gate |
-| Dispatch | SMTP after approval | Mock outbox table; nothing is sent |
-| Security | SSO, RBAC, AES-256 at rest, TLS 1.3 | Demo sign-in with two roles (Account Manager, CFO), scrypt-hashed passwords and expiring tokens; actor taken from the session. No SSO, encryption at rest or TLS (see §6). |
-| UI | Workbench, invoice form, CFO dashboard | React (Vite + Tailwind): dashboard with drill-down, invoice form with PO extraction and FX preview, review workbench, outbox & audit view, demo controls |
+| Area          | Planned (Assignments 1–2)                                    | Implemented                                                                                                                                                                                 |
+| ------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Platform      | Add-on to the client's on-premises Laravel ERP, MySQL, Redis | FastAPI + SQLite + in-memory cache, so a reviewer can run it in minutes with no infrastructure. Domain model and API contracts preserved.                                                   |
+| Scheduling    | Hourly cron                                                  | On-demand `POST /aging/run` with an `as_of_date` for reproducible demos                                                                                                                     |
+| Draft copilot | Local or cloud LLM, tone-adjusted by payment history         | An LLM (`GeminiDraftCopilotService` or `ClaudeDraftCopilotService`) writes the subject and opening in the stage's tone; code fills in every figure. Template adapter is the offline default |
+| PO extraction | OCR / LLM over PDF attachments                               | Regex over plain-text POs behind `PoExtractionAdapter`, with a confidence gate                                                                                                              |
+| Dispatch      | SMTP after approval                                          | Mock outbox table; nothing is sent                                                                                                                                                          |
+| Security      | SSO, RBAC, AES-256 at rest, TLS 1.3                          | Demo sign-in with two roles (Account Manager, CFO), scrypt-hashed passwords and expiring tokens; actor taken from the session. No SSO, encryption at rest or TLS (see §6).                  |
+| UI            | Workbench, invoice form, CFO dashboard                       | React (Vite + Tailwind): dashboard with drill-down, invoice form with PO extraction and FX preview, review workbench, outbox & audit view, demo controls                                    |
 
 ---
 
@@ -103,7 +103,7 @@
   - Monthly owed for December 2026 counts only open, issued invoices due Dec 1–31. Invoices due Nov 30 or Jan 1, paid and draft invoices are excluded, and the drill-down list sums to the same total.
   - Copilot outage: `generation_failures: 1` and a `CANDIDATE_DRAFT_FAILED` audit event. The next run creates the draft.
 - **Generated artifacts:**
-  - Candidate drafts, for example `+7d` / `firm_followup`: *"Past Due Notice (7 Days): INV-1082 (PO #PO-8841)"*, balance `16932.00 CAD`.
+  - Candidate drafts, for example `+7d` / `firm_followup`: _"Past Due Notice (7 Days): INV-1082 (PO #PO-8841)"_, balance `16932.00 CAD`.
   - Outbox messages, created only on approval.
   - Locked FX fields.
   - FX variance: USD/CAD moving from 1.36 to 1.38 gives `unrealized_gain_loss_base: -180.43` on $12,450.
@@ -122,8 +122,8 @@
 
 - **What the rule checks:** The draft must still be `pending_review`, and the invoice must not be archived and must have a positive balance. These cannot be overridden. If the invoice's `updated_at` is later than the draft's `invoice_snapshot_updated_at`, approval returns `409` unless `override_reason` contains a real explanation: at least 10 characters and not a known placeholder such as `"string"`.
 - **Why it matters:** It prevents an Account Manager from sending a reminder for an invoice that was just paid, archived, or changed under a pending draft. It also makes the human decision deliberate and recorded.
-- **Potential false positive:** Any change to the invoice marks pending drafts stale, including harmless ones. For example, a later aging run for a *different* stage, or a small partial payment that the reviewer is happy to ignore. The reviewer then has to type an override reason for a draft that is still accurate.
-- **Potential false negative:** An override reason only has to *look* real. `"approved by me ok"` passes the length and placeholder checks. A stale draft approved with an override still shows the old balance unless the reviewer edits it. Approvers are now verified by sign-in, but the two demo accounts share one password, so anyone who knows it can act as either role.
+- **Potential false positive:** Any change to the invoice marks pending drafts stale, including harmless ones. For example, a later aging run for a _different_ stage, or a small partial payment that the reviewer is happy to ignore. The reviewer then has to type an override reason for a draft that is still accurate.
+- **Potential false negative:** An override reason only has to _look_ real. `"approved by me ok"` passes the length and placeholder checks. A stale draft approved with an override still shows the old balance unless the reviewer edits it. Approvers are now verified by sign-in, but the two demo accounts share one password, so anyone who knows it can act as either role.
 
 ### Rule 2 — Post-issue FX rate lock and stale-cache fallback (`fx_service.py`, `POST /invoices/{id}/issue`)
 
@@ -137,14 +137,14 @@
 - **What the rule checks:** Each open invoice is evaluated against exact day offsets. A stage is claimed by inserting a `notification_dispatches` row inside a savepoint; the database constraint rejects a second claim even if two runs race. A per-invoice lock serializes work within one process.
 - **Why it matters:** Re-running `/aging/run`, or two overlapping runs, never produces duplicate drafts or duplicate customer reminders, and one conflict doesn't undo other invoices' drafts.
 - **Potential false positive:** If a due date is corrected after a stage fired, the invoice can't receive a corrected reminder for that same stage. Likewise, a reviewer who rejects a draft by mistake cannot regenerate it for that stage, because the claim is permanent.
-- **Potential false negative:** Stages fire on *exact* offsets. If no run happens on the exact day (server down, missed trigger), that stage is skipped permanently rather than caught up. The in-memory lock only covers a single process; across processes, the database constraint is the only protection.
+- **Potential false negative:** Stages fire on _exact_ offsets. If no run happens on the exact day (server down, missed trigger), that stage is skipped permanently rather than caught up. The in-memory lock only covers a single process; across processes, the database constraint is the only protection.
 
 ### Rule 4 — PO extraction confidence gate (`POST /api/v1/documents/extract-po`)
 
 - **What the rule checks:** The extractor scores each field it finds. `po_number` is weighted highest at 35%. A document is flagged `needs_review` if total confidence is below `PO_CONFIDENCE_THRESHOLD` (default 0.8) or no PO number is found. Extraction never creates an invoice. It returns a SHA-256 `source_hash` that can be linked to the invoice the clerk submits.
 - **Why it matters:** It addresses the 18% portal-rejection rate by pre-filling PO data, while keeping a person responsible for what goes onto the invoice.
 - **Potential false positive:** A valid PO that labels fields differently (e.g. "Order Ref" instead of "PO Number") scores low and is flagged, even though every value is present.
-- **Potential false negative:** The regex takes the *first* match. A document mentioning an old PO number in a note before the real header would extract the wrong PO with full confidence and not be flagged.
+- **Potential false negative:** The regex takes the _first_ match. A document mentioning an old PO number in a note before the real header would extract the wrong PO with full confidence and not be flagged.
 
 ### Rule 5 — Copilot failure isolation (`aging_service.py`, NFR-05)
 
@@ -156,14 +156,14 @@
 ### Rule 6 — Archive only settled invoices (`DELETE /api/v1/invoices/{id}`, FR-05)
 
 - **What the rule checks:** An invoice can be archived only when `balance_due` is 0. Otherwise the API returns `409` with the outstanding amount. Archiving sets `archived_at`, keeps the row for retention, and records the actor in the audit log.
-- **Why it matters:** Open receivables can't disappear from the aging engine, the dashboard or FX exposure, whether by mistake or to make the numbers look better.
+- **Why it matters:** Open receivables can't disappear from the aging engine, the dashboard or FX Exposure, whether by mistake or to make the numbers look better.
 - **Potential false positive:** A genuinely uncollectible invoice (bad debt) or a draft created by mistake can't be archived, because both still carry a balance. A separate write-off or void action, approved by the CFO, would be needed.
 - **Potential false negative:** A payment recorded in error (e.g. an inflated amount by the Account Manager) makes the invoice look settled, and the CFO could then archive it; nothing cross-checks payments against bank records.
 
 ### Rule 7 — Signed-in, role-checked actions (`auth.py`, NFR-01 / NFR-04)
 
 - **What the rule checks:** Every API route except login and health requires a valid, unexpired bearer token (401 otherwise). Creating, issuing, paying, aging, PO extraction and draft approval/rejection require the Account Manager role. Archiving requires the CFO role (403 otherwise). The audit `actor_id` is always the signed-in username; any `actor_id` in the request body is ignored.
-- **Why it matters:** NFR-01 requires *authenticated* approval. Without it, the audit log could only show who *claimed* to approve a reminder.
+- **Why it matters:** NFR-01 requires _authenticated_ approval. Without it, the audit log could only show who _claimed_ to approve a reminder.
 - **Potential false positive:** A session expiring mid-review (default 8 hours) sends the reviewer back to sign-in and loses unsaved draft edits.
 - **Potential false negative:** The shared demo password means sign-in proves knowledge of the password, not identity. Tokens aren't bound to a device, so a copied token works until it expires or the user signs out.
 
@@ -171,13 +171,13 @@
 
 ## 5) Evaluation & Evidence
 
-| Evidence | Result |
-| --- | --- |
-| Automated tests (`pytest`) | 102 passed. Each requirement has normal and failure cases (see README test table). |
-| Concurrency | Simulated race: a parallel claim between check and insert rolls back only the affected invoice |
-| Seed + aging smoke test | 10 seeded invoices → 7 evaluated → 6 drafts, one per stage |
-| Browser walkthrough | Sign-in → dashboard (owed $2,510.50, matching seed data) → aging run (6 drafts, rerun 0 new / 6 skipped) → edit and approve (outbox #1) → partial payment → stale-draft override prompt → CFO archives a paid invoice, has no approve controls |
-| Manual Swagger runs | Create → issue → aging → approve → re-approve (409) on `INV-1001`; repeated after fixes |
+| Evidence                   | Result                                                                                                                                                                                                                                         |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Automated tests (`pytest`) | 102 passed. Each requirement has normal and failure cases (see README test table).                                                                                                                                                             |
+| Concurrency                | Simulated race: a parallel claim between check and insert rolls back only the affected invoice                                                                                                                                                 |
+| Seed + aging smoke test    | 10 seeded invoices → 7 evaluated → 6 drafts, one per stage                                                                                                                                                                                     |
+| Browser walkthrough        | Sign-in → dashboard (owed $2,510.50, matching seed data) → aging run (6 drafts, rerun 0 new / 6 skipped) → edit and approve (outbox #1) → partial payment → stale-draft override prompt → CFO archives a paid invoice, has no approve controls |
+| Manual Swagger runs        | Create → issue → aging → approve → re-approve (409) on `INV-1001`; repeated after fixes                                                                                                                                                        |
 
 **Defects found during validation and fixed**
 
@@ -213,15 +213,15 @@
 
 GenAI (Claude Code) was used as a development assistant. The developer reviewed every output, ran the test suite, and checked behavior in Swagger before committing. The model is not used at runtime.
 
-| Area | What AI proposed | Outcome / validation |
-| --- | --- | --- |
-| Architecture and UML diagrams | Initial `architecture.mmd` / `uml.mmd` layouts | Used as a guide; tone enum and `modified` draft status deliberately not adopted (approved drafts record `was_edited` instead) |
-| Action plan | Phased plan from diagrams and requirements | Adopted; tracked against FR/NFR IDs |
-| Test harness | Isolated in-memory database fixture | Adopted after confirming no `.db` file is created and tests pass in any order |
-| Root cause of 409 on first approval | Snapshot taken before the run updated `updated_at` | Confirmed by reproducing the failure, fixed, regression-tested |
-| Adapters, FX variance, PO extraction, outbox | Interfaces, mock implementations and endpoints | Reviewed for fit with the design report; gain/loss sign convention checked by hand against Scenario B; 50 tests added |
-| PO upload format | Multipart file upload | **Revised** to JSON (`content_text` / `content_base64`) to avoid adding a dependency |
-| Seed-script verification | Re-seed and re-run aging in one command | **Blocked** by a safety check: it would have run `--reset` against the real `ar_engine.db`. Re-done against a temporary database only. |
-| Login (option B) | Small token sign-in with two roles, designed to be replaced by SSO | Adopted after weighing it against documenting the gap or building full production auth; 13 tests added |
-| React frontend | Pages, components, API client | Walked through in the browser; two bugs found and fixed (UTC timestamps, cramped table layout) |
-| README and this card | Drafted from code, test output and the design report | Sample outputs captured from a real run, not invented; requirement gaps checked against the report |
+| Area                                         | What AI proposed                                                   | Outcome / validation                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Architecture and UML diagrams                | Initial `architecture.mmd` / `uml.mmd` layouts                     | Used as a guide; tone enum and `modified` draft status deliberately not adopted (approved drafts record `was_edited` instead)          |
+| Action plan                                  | Phased plan from diagrams and requirements                         | Adopted; tracked against FR/NFR IDs                                                                                                    |
+| Test harness                                 | Isolated in-memory database fixture                                | Adopted after confirming no `.db` file is created and tests pass in any order                                                          |
+| Root cause of 409 on first approval          | Snapshot taken before the run updated `updated_at`                 | Confirmed by reproducing the failure, fixed, regression-tested                                                                         |
+| Adapters, FX variance, PO extraction, outbox | Interfaces, mock implementations and endpoints                     | Reviewed for fit with the design report; gain/loss sign convention checked by hand against Scenario B; 50 tests added                  |
+| PO upload format                             | Multipart file upload                                              | **Revised** to JSON (`content_text` / `content_base64`) to avoid adding a dependency                                                   |
+| Seed-script verification                     | Re-seed and re-run aging in one command                            | **Blocked** by a safety check: it would have run `--reset` against the real `ar_engine.db`. Re-done against a temporary database only. |
+| Login (option B)                             | Small token sign-in with two roles, designed to be replaced by SSO | Adopted after weighing it against documenting the gap or building full production auth; 13 tests added                                 |
+| React frontend                               | Pages, components, API client                                      | Walked through in the browser; two bugs found and fixed (UTC timestamps, cramped table layout)                                         |
+| README and this card                         | Drafted from code, test output and the design report               | Sample outputs captured from a real run, not invented; requirement gaps checked against the report                                     |
