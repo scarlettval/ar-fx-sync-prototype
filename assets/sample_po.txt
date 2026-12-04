@@ -1,0 +1,24 @@
+PURCHASE ORDER
+
+PO Number: PO-2026-0517
+PO Date: 2026-12-03
+Customer ID: 108
+
+Buyer:   Northline Builders Ltd. (fictional)
+         Accounts Payable, Calgary, AB, Canada
+Vendor:  Equipment Inc. (fictional)
+
+Base Currency: USD
+Billing Currency: CAD
+Payment Terms: Net 30
+
+Item  Description                        Qty   Unit Price    Ext. Price
+1     Diesel generator, 45 kW              1    $9,800.00     $9,800.00
+2     Transfer switch, 200 A               1    $1,450.00     $1,450.00
+3     Installation kit and cabling         1      $750.00       $750.00
+
+Subtotal (USD): $12,000.00
+Due Date: 2027-01-04
+
+Please reference the PO number on every invoice.
+Invoices without a valid PO number will be rejected by our AP portal.
