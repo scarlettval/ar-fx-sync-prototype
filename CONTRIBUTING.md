@@ -18,7 +18,7 @@ Follow [Getting Started](README.md#getting-started) in the README to install the
    ```bash
    cd frontend && npm run build
    ```
-5. **Update the docs** when behavior changes: the README tables, and `model_card.md` if you add or change a guardrail rule.
+5. **Update the docs** when behavior changes: the `README.md`, and `model_card.md` if you add or change a guardrail rule or limitation.
 
 ## Ground rules for changes
 
@@ -31,7 +31,7 @@ These protect the project's core guarantees. A pull request that weakens one nee
 
 ## Commit messages
 
-Use the imperative mood and say *why* in the body when it isn't obvious:
+Use the imperative mood and say _why_ in the body when it isn't obvious:
 
 ```
 Restrict archival to paid invoices
