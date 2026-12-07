@@ -185,7 +185,7 @@ This is a working course prototype, not a production financial system.
 - The demo uses sample accounts and does not include production sign-in features such as MFA or password recovery.
 - Invoice aging is started manually from the app; an automatic hourly scheduler is not included.
 - The outbox demonstrates approved notices but does not send real emails.
-- Purchase-order extraction accepts plain text; PDF and OCR extraction are not included.
+- Purchase-order extraction accepts plain UTF-8 text (raw or base64-encoded); PDF and OCR extraction are not included.
 - AI drafting and live exchange-rate lookup are optional. The app uses offline templates and fixed demo rates by default.
 - Performance at large production volumes and full accessibility compliance have not been verified.
 

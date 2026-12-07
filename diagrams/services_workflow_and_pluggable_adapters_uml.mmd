@@ -1,0 +1,94 @@
+classDiagram
+    direction LR
+
+    class InvoiceApiRouter {
+        -PoExtractionAdapter poExtractor
+        +extractPo(payload: PoExtractionRequest) PoExtractionResult
+    }
+
+    class FxSynchronizationService {
+        -int cacheTtlSeconds = 3600
+        -FxProvider fxProvider
+        -CacheStore cache
+        +getSpotRate(base: string, quote: string) FxQuote
+        +freezeRateOnIssue(invoice: Invoice) Decimal
+        +calculateUnrealizedVariance(invoice: Invoice) Decimal
+    }
+
+    class InvoiceAgingScheduler {
+        -CacheStore lockCache
+        -DraftCopilotService copilotService
+        +evaluateOpenInvoices(asOfDate: date) List~CandidateDraft~
+        -determineStage(dueDate: date, asOfDate: date) AgingStage
+        -acquireProcessingLock(invoiceId: int, stage: string) bool
+    }
+
+    class HumanReviewWorkbenchController {
+        -DispatchGateway dispatchGateway
+        -AuditLedgerService auditService
+        +listPendingDrafts() List~CandidateDraft~
+        +approveAndDispatch(draftId: int, payload: ApprovalRequest, actorId: string) DispatchResult
+        +rejectDraft(draftId: int, actorId: string) void
+    }
+
+    class AuditLedgerService {
+        +recordEvent(actorId: string, actionType: string, entity: string, targetId: int, oldVal: dict, newVal: dict, rawPayload: string) AuditLog
+        +computeSha256(payload: string) string
+    }
+
+    class FxProvider {
+        <<interface>>
+        +fetchLatestRate(base: string, quote: string) Decimal
+    }
+
+    class MockFxProvider {
+        +fetchLatestRate(base: string, quote: string) Decimal
+    }
+
+    class PoExtractionAdapter {
+        <<interface>>
+        +extract(fileBytes: bytes, filename: string) PoExtractionResult
+    }
+
+    class MockPoExtractionAdapter {
+        +extract(fileBytes: bytes, filename: string) PoExtractionResult
+    }
+
+    class DraftCopilotService {
+        <<interface>>
+        +generateNotice(invoice: Invoice, stage: AgingStage, priorDefaults: int) CandidateDraft
+    }
+
+    class MockDraftCopilotService {
+        +generateNotice(invoice: Invoice, stage: AgingStage, priorDefaults: int) CandidateDraft
+    }
+
+    class DispatchGateway {
+        <<interface>>
+        +enqueueNotice(draft: CandidateDraft, invoice: Invoice) string
+    }
+
+    class MockDispatchGateway {
+        +enqueueNotice(draft: CandidateDraft, invoice: Invoice) string
+    }
+
+    InvoiceApiRouter --> PoExtractionAdapter : extracts_po
+    InvoiceApiRouter ..> AuditLedgerService : computes_source_hash
+
+    FxSynchronizationService --> FxProvider
+    FxSynchronizationService ..> Invoice : locks_rate_on
+    FxSynchronizationService ..> AuditLedgerService : logs
+
+    InvoiceAgingScheduler --> DraftCopilotService
+    InvoiceAgingScheduler ..> Invoice : evaluates
+    InvoiceAgingScheduler ..> NotificationDispatch : enforces_unique_stage
+
+    HumanReviewWorkbenchController --> DispatchGateway
+    HumanReviewWorkbenchController --> AuditLedgerService
+    HumanReviewWorkbenchController ..> CandidateDraft : verifies_freshness
+    HumanReviewWorkbenchController ..> Invoice : verifies_unpaid
+
+    FxProvider <|.. MockFxProvider
+    PoExtractionAdapter <|.. MockPoExtractionAdapter
+    DraftCopilotService <|.. MockDraftCopilotService
+    DispatchGateway <|.. MockDispatchGateway
