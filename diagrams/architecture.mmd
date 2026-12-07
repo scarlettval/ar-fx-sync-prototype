@@ -10,11 +10,13 @@ flowchart TB
     subgraph UI["Frontend Layer — React (Vite + Tailwind CSS)"]
         PO_UI["PO Upload & Invoice Form<br/>(PO String + FX Rate Preview)"]:::ui
         WB_UI["Human Review Workbench<br/>(Draft Inspector, Edit, Approve/Reject)"]:::ui
-        DASH_UI["Cribo Dashboard<br/>(Monthly Owed, Locked vs. Stale FX, Audit Log)"]:::ui
+        DASH_UI["Cribo Dashboard & Outbox/Audit<br/>(Monthly Owed, Locked/Stale FX, Audit Log)"]:::ui
+        DEMO_UI["Demo Controls<br/>(Run Aging as-of Date, Rates, Outages)"]:::ui
     end
 
     subgraph API["Backend API & Orchestration — Python (FastAPI)"]
-        ROUTER["FastAPI Routers & Pydantic Validation<br/>(/invoices, /documents/extract-po, /workbench/approve-draft, /metrics)"]:::api
+        AUTH["Auth & Role Guard (auth.py)<br/>(Sign-in, Session Actor, AM vs. CFO)"]:::api
+        ROUTER["FastAPI Routers & Pydantic Validation<br/>(/auth, /invoices, /documents/extract-po, /aging/run, /workbench, /metrics)"]:::api
         AGING["Aging & Deduplication Service<br/>(6 Stages: -7, due, +1, +7, +14, +30)"]:::logic
         FX_SVC["FX Synchronization Service<br/>(60m TTL Cache + Post-Issue Rate Lock)"]:::logic
         GATE["Pre-Dispatch Guard & Audit Logger<br/>(Unpaid + Freshness Check -> 409 on Conflict)"]:::logic
@@ -22,17 +24,21 @@ flowchart TB
 
     subgraph ADAPTERS["Pluggable Adapters (Deterministic Mock Default / Env-Configurable)"]
         FX_ADAPTER["FxProvider Adapter<br/>(Mock / External FX API + Fallback)"]:::ext
-        DOC_ADAPTER["PoExtractionAdapter<br/>(Mock / OCR-LLM Parser + Confidence Gate)"]:::ext
+        DOC_ADAPTER["PoExtractionAdapter<br/>(UTF-8 Parser + Confidence Gate)"]:::ext
         LLM_ADAPTER["DraftCopilotService Adapter<br/>(Mock / Local or Cloud LLM -> Inert Draft)"]:::ai
         SMTP_ADAPTER["DispatchGateway Adapter<br/>(Mock Outbox / SMTP Sender)"]:::ext
     end
 
     subgraph STORE["Persistence & Ephemeral State — SQLite + Cache/Lock Layer"]
-        DB[("SQLite (ar_engine.db)<br/>• invoices (locked rate, po_number, archived_at)<br/>• candidate_drafts (snapshot timestamp)<br/>• notification_dispatches (UNIQUE invoice_id, stage)<br/>• audit_logs (immutable history)")]:::data
+        DB[("SQLite (ar_engine.db)<br/>• invoices (locked rate, po_number, archived_at)<br/>• candidate_drafts (snapshot timestamp)<br/>• notification_dispatches (UNIQUE invoice_id, stage)<br/>• outbox_messages, users, auth_sessions<br/>• audit_logs (immutable history)")]:::data
         CACHE["In-Memory / Lightweight Cache & Lock<br/>(60m FX TTL + Short Processing Lock)"]:::data
     end
 
-    %% User & Frontend to API
+    %% User & Frontend to Auth & API
+    PO_UI & WB_UI & DASH_UI & DEMO_UI -->|"JSON + bearer token"| AUTH
+    AUTH -->|"Authenticated session + role"| ROUTER
+    AUTH <-->|"Verify credentials & session token"| DB
+    DEMO_UI -->|"POST /aging/run & demo toggles"| ROUTER
     PO_UI -->|"POST /invoices & /documents/extract-po"| ROUTER
     WB_UI -->|"GET drafts / POST /workbench/approve-draft"| ROUTER
     DASH_UI -->|"GET /metrics/monthly-owed & audit logs"| ROUTER
