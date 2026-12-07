@@ -31,7 +31,7 @@ flowchart LR
     AGING & FX & GUARD & OUTBOX & AUTH --> DB[("SQLite<br/>invoices, drafts, stage claims,<br/>outbox, users, sessions, audit_logs")]
 ```
 
-For more detail, see the [architecture diagram](diagrams/architecture.mmd) and [UML diagram](diagrams/uml.mmd).
+For more detail, see the [architecture diagram](diagrams/architecture.mmd), [domain entities & state model UML diagram](diagrams/domain_entities_and_state_model_uml.mmd), and [services, workflow & pluggable adapters UML](diagrams/services_workflow_and_pluggable_adapters_uml.mmd).
 
 ## How it works
 
@@ -164,6 +164,8 @@ To run the tests from the project folder with the Python environment activated:
 ```bash
 pytest
 ```
+
+Further evidence, false-positive/negative analysis and remaining risks are in [`model_card.md`](model_card.md).
 
 ## Configuration options
 
